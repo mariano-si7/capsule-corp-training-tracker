@@ -1,0 +1,30 @@
+# Binaries and executables
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# SQLite database files
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Go build cache and test artifacts
+*.test
+*.out
+
+# Environment variables
+.env
+.env.local
+
+# Dependency directories (Frontend)
+node_modules/
+dist/
+
+# IDE and OS files
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
