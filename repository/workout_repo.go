@@ -43,6 +43,22 @@ func (r *WorkoutRepository) GetAllExercises() ([]models.Exercise, error) {
 	return exercises, nil
 }
 
+// GetExerciseByID busca un ejercicio específico por su clave primaria ID.
+func (r *WorkoutRepository) GetExerciseByID(id int) (*models.Exercise, error) {
+	query := `SELECT id, name, muscle_group FROM exercises WHERE id = ?`
+	row := r.db.QueryRow(query, id)
+
+	var ex models.Exercise
+	if err := row.Scan(&ex.ID, &ex.Name, &ex.MuscleGroup); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("error al consultar ejercicio por id %d: %w", id, err)
+	}
+
+	return &ex, nil
+}
+
 // GetLastWorkoutByExercise consulta el registro más reciente de un ejercicio específico.
 // Esto permite calcular la sobrecarga progresiva contra el último volumen registrado.
 // Clave: si es la primera vez que se entrena este ejercicio, sql.ErrNoRows se maneja retornando (nil, nil).
@@ -51,7 +67,7 @@ func (r *WorkoutRepository) GetLastWorkoutByExercise(exerciseID int) (*models.Wo
 		SELECT id, exercise_id, sets, reps, total_volume, volume_diff, coach_name, coach_message, created_at
 		FROM workout_logs
 		WHERE exercise_id = ?
-		ORDER BY created_at DESC
+		ORDER BY created_at DESC, id DESC
 		LIMIT 1
 	`
 	row := r.db.QueryRow(query, exerciseID)
@@ -128,7 +144,7 @@ func (r *WorkoutRepository) GetRecentWorkouts(limit int) ([]models.WorkoutRespon
 			w.created_at
 		FROM workout_logs w
 		INNER JOIN exercises e ON w.exercise_id = e.id
-		ORDER BY w.created_at DESC
+		ORDER BY w.created_at DESC, w.id DESC
 		LIMIT ?
 	`
 	rows, err := r.db.Query(query, limit)

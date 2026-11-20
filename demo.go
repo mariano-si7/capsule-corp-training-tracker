@@ -24,7 +24,7 @@ func main() {
 	defer db.Close()
 
 	repo := repository.NewWorkoutRepository(db)
-	fmt.Println("[OK] Base de datos conectada, tablas creadas y semilla verificada.\n")
+	fmt.Println("[OK] Base de datos conectada, tablas creadas y semilla verificada.")
 
 	// 2. Consultar y mostrar los 5 ejercicios base
 	fmt.Println(">> 1. CONSULTANDO EJERCICIOS BASE DESDE SQLITE:")
