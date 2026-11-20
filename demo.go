@@ -8,15 +8,16 @@ import (
 	"capsule-corp-training/database"
 	"capsule-corp-training/models"
 	"capsule-corp-training/repository"
+	"capsule-corp-training/service"
 )
 
 func main() {
-	fmt.Println(strings.Repeat("=", 65))
-	fmt.Println("     CAPSULE CORP TRAINING TRACKER - DEMOSTRACIÓN TÉCNICA")
-	fmt.Println(strings.Repeat("=", 65))
-	fmt.Println("Inicializando base de datos SQLite 'capsule_tracker.db'...")
+	fmt.Println(strings.Repeat("=", 68))
+	fmt.Println("       CAPSULE CORP TRAINING TRACKER - DEMOSTRACIÓN TÉCNICA")
+	fmt.Println(strings.Repeat("=", 68))
+	fmt.Println("Inicializando SQLite y Capas de Software...")
 
-	// 1. Inicializar conexión, esquema y semilla
+	// 1. Inicializar conexión SQLite y Repository
 	db, err := database.InitDB("capsule_tracker.db")
 	if err != nil {
 		log.Fatalf("Error al inicializar la base de datos: %v", err)
@@ -24,11 +25,12 @@ func main() {
 	defer db.Close()
 
 	repo := repository.NewWorkoutRepository(db)
-	fmt.Println("[OK] Base de datos conectada, tablas creadas y semilla verificada.")
+	svc := service.NewWorkoutService(repo, "http://127.0.0.1:8080/v1/chat/completions")
+	fmt.Println("[OK] Base de datos conectada, tablas creadas y servicio instanciado.")
 
 	// 2. Consultar y mostrar los 5 ejercicios base
-	fmt.Println(">> 1. CONSULTANDO EJERCICIOS BASE DESDE SQLITE:")
-	exercises, err := repo.GetAllExercises()
+	fmt.Println("\n>> 1. CONSULTANDO EJERCICIOS BASE DESDE SQLITE:")
+	exercises, err := svc.GetAllExercises()
 	if err != nil {
 		log.Fatalf("Error al obtener ejercicios: %v", err)
 	}
@@ -37,40 +39,52 @@ func main() {
 		fmt.Printf("   [ID %d] %-25s -> Grupo: %s\n", ex.ID, ex.Name, ex.MuscleGroup)
 	}
 
-	// 3. Simular registro de un entrenamiento para demostrar la capa Repository
-	fmt.Println("\n>> 2. REGISTRANDO UN ENTRENAMIENTO DE PRUEBA:")
-	demoLog := &models.WorkoutLog{
-		ExerciseID:   1, // Dominadas
-		Sets:         3,
-		Reps:         10,
-		TotalVolume:  30,
-		VolumeDiff:   0,
-		CoachName:    "Goku",
-		CoachMessage: "¡Increíble energía! ¡Tus dominadas están aumentando tu poder de pelea!",
+	// 3. Probar lógica de negocio: Entrenamiento 1 (Superación / Inicio -> Coach Goku)
+	fmt.Println("\n>> 2. REGISTRANDO SESIÓN 1 (Dominadas - Alto Rendimiento):")
+	workout1, err := svc.RegisterWorkout(models.CreateWorkoutRequest{
+		ExerciseID: 1, // Dominadas
+		Sets:       4,
+		Reps:       10, // Total: 40
+	})
+	if err != nil {
+		log.Fatalf("Error en sesión 1: %v", err)
 	}
+	fmt.Printf("   [OK] ID: #%d | Volumen: %d | Diff: %+d reps\n", workout1.ID, workout1.TotalVolume, workout1.VolumeDiff)
+	fmt.Printf("   Coach asignado: %s\n", workout1.CoachName)
+	fmt.Printf("   Mensaje: \"%s\"\n", workout1.CoachMessage)
 
-	if err := repo.SaveWorkout(demoLog); err != nil {
-		log.Fatalf("Error al guardar entrenamiento de prueba: %v", err)
+	// 4. Probar lógica de negocio: Entrenamiento 2 (Bajada de volumen -> Coach Vegeta)
+	fmt.Println("\n>> 3. REGISTRANDO SESIÓN 2 (Dominadas - Bajada de Volumen):")
+	workout2, err := svc.RegisterWorkout(models.CreateWorkoutRequest{
+		ExerciseID: 1, // Dominadas
+		Sets:       3,
+		Reps:       6, // Total: 18 (vs 40 anterior -> Diff: -22)
+	})
+	if err != nil {
+		log.Fatalf("Error en sesión 2: %v", err)
 	}
-	fmt.Printf("   [OK] Entrenamiento guardado exitosamente con ID: #%d\n", demoLog.ID)
+	fmt.Printf("   [OK] ID: #%d | Volumen: %d | Diff: %+d reps\n", workout2.ID, workout2.TotalVolume, workout2.VolumeDiff)
+	fmt.Printf("   Coach asignado: %s\n", workout2.CoachName)
+	fmt.Printf("   Mensaje: \"%s\"\n", workout2.CoachMessage)
 
-	// 4. Consultar historial con INNER JOIN
-	fmt.Println("\n>> 3. CONSULTANDO HISTORIAL RECIENTE (INNER JOIN WORKOUT_LOGS + EXERCISES):")
-	history, err := repo.GetRecentWorkouts(5)
+	// 5. Consultar historial con INNER JOIN
+	fmt.Println("\n>> 4. HISTORIAL RECIENTE COMPLETO (INNER JOIN SQLITE):")
+	history, err := svc.GetRecentWorkouts(5)
 	if err != nil {
 		log.Fatalf("Error al obtener historial: %v", err)
 	}
 
 	for _, item := range history {
-		fmt.Println("   -------------------------------------------------------------")
-		fmt.Printf("   Log #%d | Ejercicio: %s (%s)\n", item.ID, item.ExerciseName, item.MuscleGroup)
-		fmt.Printf("   Series: %d | Reps: %d | Volumen Total: %d reps\n", item.Sets, item.Reps, item.TotalVolume)
-		fmt.Printf("   Coach: %s | Comentario: \"%s\"\n", item.CoachName, item.CoachMessage)
+		fmt.Println("   " + strings.Repeat("-", 64))
+		fmt.Printf("   Registro #%d | Ejercicio: %s (%s)\n", item.ID, item.ExerciseName, item.MuscleGroup)
+		fmt.Printf("   Series: %d | Reps: %d | Volumen: %d reps (Diff: %+d)\n", item.Sets, item.Reps, item.TotalVolume, item.VolumeDiff)
+		fmt.Printf("   Coach: %s\n", item.CoachName)
+		fmt.Printf("   Feedback: \"%s\"\n", item.CoachMessage)
 		fmt.Printf("   Fecha: %s\n", item.CreatedAt.Format("2006-01-02 15:04:05"))
 	}
-	fmt.Println("   -------------------------------------------------------------")
+	fmt.Println("   " + strings.Repeat("-", 64))
 
-	fmt.Println("\n" + strings.Repeat("=", 65))
-	fmt.Println(" ¡DEMOSTRACIÓN EXITOSA! Arquitectura en Capas y SQLite funcionando.")
-	fmt.Println(strings.Repeat("=", 65))
+	fmt.Println("\n" + strings.Repeat("=", 68))
+	fmt.Println(" ¡DEMOSTRACIÓN EXITOSA! Lógica de Sobrecarga, Goku y Vegeta funcionando.")
+	fmt.Println(strings.Repeat("=", 68))
 }
