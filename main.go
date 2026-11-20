@@ -6,6 +6,7 @@ import (
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/cors"
 	"github.com/gofiber/fiber/v3/middleware/logger"
+	"github.com/gofiber/fiber/v3/middleware/static"
 
 	"capsule-corp-training/database"
 	"capsule-corp-training/handlers"
@@ -50,7 +51,10 @@ func main() {
 	api.Get("/workouts", workoutHandler.GetWorkouts)
 	api.Post("/workouts", workoutHandler.CreateWorkout)
 
-	// 6. Arrancar el servidor en el puerto 3000
+	// 6. Servir Frontend estático compilado en Vue 3 + Vuetify 3
+	app.Use("/", static.New("./frontend/dist"))
+
+	// 7. Arrancar el servidor en el puerto 3000
 	log.Println("[Capsule Corp] Servidor HTTP listo en http://127.0.0.1:3000")
 	log.Fatal(app.Listen(":3000"))
 }
