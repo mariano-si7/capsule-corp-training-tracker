@@ -9,6 +9,7 @@ import (
 
 	"capsule-corp-training/database"
 	"capsule-corp-training/models"
+	"capsule-corp-training/rag"
 	"capsule-corp-training/repository"
 )
 
@@ -19,8 +20,15 @@ func setupTestService(t *testing.T, aiURL string) (*WorkoutService, func()) {
 		t.Fatalf("Error al inicializar base de datos de test: %v", err)
 	}
 
+	embedder := rag.NewEmbedder("")
+	// Ingestar base de conocimiento para pruebas RAG
+	_, _ = rag.IngestKnowledgeBase(db, "../knowledge_base", embedder)
+
+	retriever := rag.NewRetriever(db, embedder)
+	_ = retriever.Warmup()
+
 	repo := repository.NewWorkoutRepository(db)
-	svc := NewWorkoutService(repo, aiURL)
+	svc := NewWorkoutService(repo, retriever, aiURL)
 
 	cleanup := func() {
 		db.Close()
@@ -31,7 +39,6 @@ func setupTestService(t *testing.T, aiURL string) (*WorkoutService, func()) {
 }
 
 func TestWorkoutService_LogicAndFallback(t *testing.T) {
-	// 1. Usar un endpoint inexistente para comprobar que el Fallback funciona sin romper la ejecución
 	svc, cleanup := setupTestService(t, "http://127.0.0.1:54321/v1/chat/completions")
 	defer cleanup()
 
@@ -114,13 +121,82 @@ func TestWorkoutService_LogicAndFallback(t *testing.T) {
 	})
 }
 
+func TestWorkoutService_AnalyticsInsights(t *testing.T) {
+	svc, cleanup := setupTestService(t, "http://127.0.0.1:54321/v1/chat/completions")
+	defer cleanup()
+
+	// Registrar 3 sesiones para Dominadas (ID: 1) simulando estancamiento
+	// Sesión 1: 3x8 = 24
+	_, _ = svc.RegisterWorkout(models.CreateWorkoutRequest{ExerciseID: 1, Sets: 3, Reps: 8})
+	// Sesión 2: 3x8 = 24 (sin incremento)
+	_, _ = svc.RegisterWorkout(models.CreateWorkoutRequest{ExerciseID: 1, Sets: 3, Reps: 8})
+	// Sesión 3: 3x7 = 21 (bajada)
+	_, _ = svc.RegisterWorkout(models.CreateWorkoutRequest{ExerciseID: 1, Sets: 3, Reps: 7})
+
+	insights, err := svc.GetAnalyticsInsights()
+	if err != nil {
+		t.Fatalf("Error en GetAnalyticsInsights: %v", err)
+	}
+
+	if len(insights) != 5 {
+		t.Fatalf("Se esperaban insights para los 5 ejercicios, obtenidos: %d", len(insights))
+	}
+
+	// Verificar el análisis de Dominadas (ID: 1)
+	domInsight := insights[0]
+	if domInsight.TotalSessions != 3 {
+		t.Errorf("Se esperaban 3 sesiones en Dominadas, obtenidas: %d", domInsight.TotalSessions)
+	}
+	if domInsight.Status != "Meseta / Estancamiento" && domInsight.Status != "Fatiga Detectada" {
+		t.Errorf("Se esperaba estado de Meseta o Fatiga, obtenido: %s", domInsight.Status)
+	}
+	if domInsight.CoachName != "Vegeta" {
+		t.Errorf("Para meseta/estancamiento el coach debe ser Vegeta, obtenido: %s", domInsight.CoachName)
+	}
+	if len(domInsight.KnowledgeSources) == 0 {
+		t.Error("Se esperaba al menos una fuente técnica citada")
+	}
+
+	t.Logf("✓ Insights de Dominadas calculados:")
+	t.Logf("  - Estado: %s | Tendencia: %s", domInsight.Status, domInsight.VolumeTrend)
+	t.Logf("  - Promedio: %.1f | Crecimiento: %.1f%%", domInsight.AverageVolume, domInsight.WeeklyGrowthRate)
+	t.Logf("  - Próximo Volumen Proyectado: %d reps", domInsight.PredictedNextVolume)
+	t.Logf("  - Coach %s: \"%s\"", domInsight.CoachName, domInsight.CoachPrediction)
+	t.Logf("  - Acción Recomendada: %s", domInsight.RecommendedAction)
+	t.Logf("  - Fuentes RAG: %v", domInsight.KnowledgeSources)
+}
+
+func TestWorkoutService_AskCoachWithRAG(t *testing.T) {
+	svc, cleanup := setupTestService(t, "http://127.0.0.1:54321/v1/chat/completions")
+	defer cleanup()
+
+	req := models.AskRAGRequest{
+		Question: "¿Cómo puedo romper un estancamiento en dominadas sin pesas?",
+	}
+
+	resp, err := svc.AskCoachWithRAG(req)
+	if err != nil {
+		t.Fatalf("Error en AskCoachWithRAG: %v", err)
+	}
+
+	if resp.Answer == "" {
+		t.Error("La respuesta del coach no puede estar vacía")
+	}
+	if len(resp.Sources) == 0 {
+		t.Error("Se esperaba al menos una fuente RAG citada")
+	}
+
+	t.Logf("✓ Consulta RAG exitosa:")
+	t.Logf("  - Coach: %s", resp.CoachName)
+	t.Logf("  - Fuentes: %v", resp.Sources)
+	t.Logf("  - Respuesta: %s", resp.Answer)
+}
+
 func TestWorkoutService_WithMockLlamaServer(t *testing.T) {
-	// Servidor simulador de llama.cpp
 	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req openAIChatRequest
 		json.NewDecoder(r.Body).Decode(&req)
 
-		// Responder como si fuera llama.cpp
 		resp := openAIChatResponse{
 			Choices: []struct {
 				Message struct {

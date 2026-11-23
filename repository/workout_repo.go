@@ -96,6 +96,49 @@ func (r *WorkoutRepository) GetLastWorkoutByExercise(exerciseID int) (*models.Wo
 	return &log, nil
 }
 
+// GetWorkoutsByExercise obtiene el historial específico de un ejercicio ordenado cronológicamente inverso.
+// Se utiliza para calcular tendencias, velocidad de progresión y detección de estancamientos.
+func (r *WorkoutRepository) GetWorkoutsByExercise(exerciseID int, limit int) ([]models.WorkoutLog, error) {
+	if limit <= 0 {
+		limit = 10
+	}
+
+	query := `
+		SELECT id, exercise_id, sets, reps, total_volume, volume_diff, coach_name, coach_message, created_at
+		FROM workout_logs
+		WHERE exercise_id = ?
+		ORDER BY created_at DESC, id DESC
+		LIMIT ?
+	`
+	rows, err := r.db.Query(query, exerciseID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("error al consultar historial para exercise_id %d: %w", exerciseID, err)
+	}
+	defer rows.Close()
+
+	var logs []models.WorkoutLog
+	for rows.Next() {
+		var log models.WorkoutLog
+		err := rows.Scan(
+			&log.ID,
+			&log.ExerciseID,
+			&log.Sets,
+			&log.Reps,
+			&log.TotalVolume,
+			&log.VolumeDiff,
+			&log.CoachName,
+			&log.CoachMessage,
+			&log.CreatedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("error al escanear log de ejercicio: %w", err)
+		}
+		logs = append(logs, log)
+	}
+
+	return logs, rows.Err()
+}
+
 // SaveWorkout inserta un nuevo registro de entrenamiento en la base de datos y asigna el ID generado.
 func (r *WorkoutRepository) SaveWorkout(log *models.WorkoutLog) error {
 	query := `

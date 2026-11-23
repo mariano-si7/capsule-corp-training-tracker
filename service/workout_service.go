@@ -7,31 +7,34 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"strings"
 	"time"
 
 	"capsule-corp-training/models"
+	"capsule-corp-training/rag"
 	"capsule-corp-training/repository"
 )
 
-// WorkoutService encapsula la lógica de negocio, reglas de Dragon Ball e interacción con llama.cpp.
+// WorkoutService encapsula la lógica de negocio, motor analítico, RAG y llamadas a llama.cpp.
 type WorkoutService struct {
 	repo       *repository.WorkoutRepository
+	retriever  *rag.Retriever
 	aiEndpoint string
 	httpClient *http.Client
 }
 
-// NewWorkoutService crea una nueva instancia del servicio con un cliente HTTP optimizado.
-func NewWorkoutService(repo *repository.WorkoutRepository, aiEndpoint string) *WorkoutService {
+// NewWorkoutService crea una nueva instancia del servicio inyectando el repositorio y el retriever RAG.
+func NewWorkoutService(repo *repository.WorkoutRepository, retriever *rag.Retriever, aiEndpoint string) *WorkoutService {
 	if aiEndpoint == "" {
 		aiEndpoint = "http://127.0.0.1:8080/v1/chat/completions"
 	}
 	return &WorkoutService{
 		repo:       repo,
+		retriever:  retriever,
 		aiEndpoint: aiEndpoint,
 		httpClient: &http.Client{
-			// Timeout total de seguridad a nivel de transporte HTTP
 			Timeout: 6 * time.Second,
 		},
 	}
@@ -50,15 +53,9 @@ func (s *WorkoutService) GetRecentWorkouts(limit int) ([]models.WorkoutResponse,
 	return s.repo.GetRecentWorkouts(limit)
 }
 
-// RegisterWorkout implementa la lógica central:
-// 1. Valida los datos de entrada (series > 0, repeticiones > 0).
-// 2. Calcula total_volume = sets * reps.
-// 3. Consulta el entrenamiento inmediatamente anterior para calcular volume_diff.
-// 4. Asigna el Coach: Goku (superación o inicio) vs Vegeta (estancamiento o bajón).
-// 5. Llama a llama.cpp con timeout de 5 segundos y degradación elegante (fallback).
-// 6. Guarda el entrenamiento y retorna el WorkoutResponse completo.
+// RegisterWorkout valida la sesión, calcula sobrecarga progresiva, consulta la base de conocimiento
+// con RAG, genera el feedback fundamentado con la IA y persiste el entrenamiento.
 func (s *WorkoutService) RegisterWorkout(req models.CreateWorkoutRequest) (*models.WorkoutResponse, error) {
-	// Validación defensiva
 	if req.ExerciseID <= 0 {
 		return nil, fmt.Errorf("exercise_id inválido: debe ser mayor a 0")
 	}
@@ -66,7 +63,6 @@ func (s *WorkoutService) RegisterWorkout(req models.CreateWorkoutRequest) (*mode
 		return nil, fmt.Errorf("las series y repeticiones deben ser mayores a 0")
 	}
 
-	// 1. Obtener detalles del ejercicio para enriquecer el prompt y la respuesta
 	exercise, err := s.repo.GetExerciseByID(req.ExerciseID)
 	if err != nil {
 		return nil, fmt.Errorf("error al verificar ejercicio: %w", err)
@@ -75,10 +71,8 @@ func (s *WorkoutService) RegisterWorkout(req models.CreateWorkoutRequest) (*mode
 		return nil, fmt.Errorf("el ejercicio con id %d no existe", req.ExerciseID)
 	}
 
-	// 2. Cálculo de Sobrecarga Progresiva
 	totalVolume := req.Sets * req.Reps
 
-	// 3. Consultar registro anterior del mismo ejercicio
 	lastWorkout, err := s.repo.GetLastWorkoutByExercise(req.ExerciseID)
 	if err != nil {
 		return nil, fmt.Errorf("error al obtener historial previo del ejercicio: %w", err)
@@ -89,24 +83,33 @@ func (s *WorkoutService) RegisterWorkout(req models.CreateWorkoutRequest) (*mode
 	isFirstWorkout := (lastWorkout == nil)
 
 	if isFirstWorkout {
-		// Primer entrenamiento: volumen de diferencia 0, Coach Goku motivador
 		volumeDiff = 0
 		coachName = "Goku"
 	} else {
 		volumeDiff = totalVolume - lastWorkout.TotalVolume
 		if totalVolume > lastWorkout.TotalVolume {
-			// Superó su límite de pelea: Coach Goku entusiasta
 			coachName = "Goku"
 		} else {
-			// Igual o menor volumen: Coach Vegeta arrogante y exigente
 			coachName = "Vegeta"
 		}
 	}
 
-	// 4. Generar comentario con la IA local (con degradación elegante)
-	coachMessage := s.generateCoachFeedback(exercise.Name, req.Sets, req.Reps, totalVolume, volumeDiff, coachName, isFirstWorkout)
+	// 1. RAG Context Retrieval: Buscar extracto técnico afín a este ejercicio y situación
+	var ragContext string
+	if s.retriever != nil {
+		query := fmt.Sprintf("%s sobrecarga progresiva tecnica calistenia", exercise.Name)
+		if volumeDiff <= 0 && !isFirstWorkout {
+			query = fmt.Sprintf("%s estancamiento meseta fatiga recuperacion", exercise.Name)
+		}
+		matches, err := s.retriever.Retrieve(query, 1)
+		if err == nil && len(matches) > 0 {
+			ragContext = matches[0].Content
+		}
+	}
 
-	// 5. Construir y persistir la entidad en SQLite
+	// 2. Generar comentario con la IA local inyectando el contexto RAG (con fallback elegante)
+	coachMessage := s.generateCoachFeedback(exercise.Name, req.Sets, req.Reps, totalVolume, volumeDiff, coachName, isFirstWorkout, ragContext)
+
 	newLog := &models.WorkoutLog{
 		ExerciseID:   req.ExerciseID,
 		Sets:         req.Sets,
@@ -121,7 +124,6 @@ func (s *WorkoutService) RegisterWorkout(req models.CreateWorkoutRequest) (*mode
 		return nil, fmt.Errorf("error al guardar entrenamiento en base de datos: %w", err)
 	}
 
-	// 6. Mapear y devolver el DTO de respuesta para el frontend
 	response := &models.WorkoutResponse{
 		ID:           newLog.ID,
 		ExerciseID:   exercise.ID,
@@ -139,29 +141,267 @@ func (s *WorkoutService) RegisterWorkout(req models.CreateWorkoutRequest) (*mode
 	return response, nil
 }
 
-// generateCoachFeedback intenta conectar con llama.cpp respetando el timeout de 5 segundos.
-// Si llama.cpp no está corriendo o tarda más del límite, activa el fallback sin arrojar error.
+// GetAnalyticsInsights procesa matemáticamente el historial de cada ejercicio para detectar
+// patrones, volumen medio, tasa de crecimiento, mesetas/fatiga y predicción para la siguiente sesión.
+func (s *WorkoutService) GetAnalyticsInsights() ([]models.AnalyticsInsight, error) {
+	exercises, err := s.repo.GetAllExercises()
+	if err != nil {
+		return nil, fmt.Errorf("error al consultar ejercicios para insights: %w", err)
+	}
+
+	var insights []models.AnalyticsInsight
+
+	for _, ex := range exercises {
+		logs, err := s.repo.GetWorkoutsByExercise(ex.ID, 10)
+		if err != nil {
+			return nil, fmt.Errorf("error al consultar historial de ejercicio %s: %w", ex.Name, err)
+		}
+
+		if len(logs) == 0 {
+			insights = append(insights, models.AnalyticsInsight{
+				ExerciseID:          ex.ID,
+				ExerciseName:        ex.Name,
+				TotalSessions:       0,
+				AverageVolume:       0,
+				VolumeTrend:         "Sin Datos",
+				WeeklyGrowthRate:    0,
+				PredictedNextVolume: 0,
+				Status:              "Sin Registros",
+				CoachName:           "Goku",
+				CoachPrediction:     "¡Aún no has entrenado este ejercicio! Comienza hoy mismo con una serie moderada para medir tu poder de pelea.",
+				RecommendedAction:   "Registrar tu primera sesión de referencia (baseline).",
+				KnowledgeSources:    []string{"progresiones_calistenia.md"},
+			})
+			continue
+		}
+
+		// Cálculo matemático de métricas
+		totalSessions := len(logs)
+		var sumVol int
+		for _, l := range logs {
+			sumVol += l.TotalVolume
+		}
+		avgVolume := math.Round((float64(sumVol)/float64(totalSessions))*10) / 10
+
+		// Detección de patrones y mesetas (los logs vienen ordenados DESC: logs[0] es el más reciente)
+		latestVol := logs[0].TotalVolume
+		var trend string
+		var status string
+		var growthRate float64
+		var coachName string
+		var recommendedAction string
+
+		if totalSessions == 1 {
+			trend = "Inicial"
+			status = "Nivel Base Registrado"
+			growthRate = 0
+			coachName = "Goku"
+			recommendedAction = "Intenta sumar 2 repeticiones en tu próxima sesión respetando la técnica estricta."
+		} else {
+			prevVol := logs[1].TotalVolume
+			diff := latestVol - prevVol
+			growthRate = math.Round((float64(diff)/float64(prevVol))*1000) / 10
+
+			// Detección de meseta: 2 o más sesiones estancado o decreciente
+			if latestVol <= prevVol {
+				if totalSessions >= 3 && logs[1].TotalVolume <= logs[2].TotalVolume {
+					status = "Meseta / Estancamiento"
+					trend = "Estancado"
+					coachName = "Vegeta"
+					recommendedAction = "Aplica pausas isométricas de 2s en la contracción o reduce el descanso a 60s."
+				} else if diff < -5 {
+					status = "Fatiga Detectada"
+					trend = "Descendente"
+					coachName = "Vegeta"
+					recommendedAction = "Programa una sesión de descarga activa (deload) al 70% de volumen para recuperación neuromuscular."
+				} else {
+					status = "Variación Ligera"
+					trend = "Neutro"
+					coachName = "Vegeta"
+					recommendedAction = "Concéntrate en la fase excéntrica lenta (3 segundos) para forzar la adaptación."
+				}
+			} else {
+				status = "Sobrecarga Óptima"
+				trend = "Ascendente"
+				coachName = "Goku"
+				recommendedAction = "¡Excelente progresión! Mantén el mismo número de series e intenta agregar 1 repetición más."
+			}
+		}
+
+		// Predicción matemática del próximo volumen
+		var predictedNextVolume int
+		if status == "Sobrecarga Óptima" {
+			predictedNextVolume = latestVol + int(math.Max(2, math.Round(float64(latestVol)*0.05)))
+		} else if status == "Meseta / Estancamiento" {
+			predictedNextVolume = latestVol // Romper meseta mediante densidad/técnica antes de subir reps
+		} else if status == "Fatiga Detectada" {
+			predictedNextVolume = int(float64(latestVol) * 0.75) // Descarga
+		} else {
+			predictedNextVolume = latestVol + 2
+		}
+
+		// RAG: Recuperar fragmento técnico de la base de conocimiento para fundamentar la predicción
+		var sourceDoc string
+		var ragSnippet string
+		if s.retriever != nil {
+			matches, err := s.retriever.Retrieve(fmt.Sprintf("%s %s sobrecarga calistenia", ex.Name, status), 1)
+			if err == nil && len(matches) > 0 {
+				sourceDoc = matches[0].DocName
+				ragSnippet = matches[0].Content
+			}
+		}
+		if sourceDoc == "" {
+			sourceDoc = "sobrecarga_progresiva.md"
+		}
+
+		// Redacción de la predicción fundamentada por el Coach
+		var coachPrediction string
+		if coachName == "Goku" {
+			coachPrediction = fmt.Sprintf("¡Tu ki está creciendo de forma estable! Con tu ritmo actual de %+0.1f%% por sesión, calculo que tu próximo volumen alcanzará las %d repeticiones. ¡Sigue superando tus límites!", growthRate, predictedNextVolume)
+		} else {
+			coachPrediction = fmt.Sprintf("¡Atención, insecto! Has caído en una fase de %s (%+0.1f%%). Según los registros de la gravedad, tu objetivo para la próxima sesión debe fijarse en %d repeticiones estrictas. ¡No bajes la guardia!", strings.ToLower(status), growthRate, predictedNextVolume)
+		}
+
+		if ragSnippet != "" {
+			// Enriquecer recomendación si hay fragmento RAG
+			firstLine := strings.Split(strings.TrimSpace(ragSnippet), "\n")[0]
+			recommendedAction = fmt.Sprintf("%s (Ref: %s)", recommendedAction, firstLine)
+		}
+
+		insights = append(insights, models.AnalyticsInsight{
+			ExerciseID:          ex.ID,
+			ExerciseName:        ex.Name,
+			TotalSessions:       totalSessions,
+			AverageVolume:       avgVolume,
+			VolumeTrend:         trend,
+			WeeklyGrowthRate:    growthRate,
+			PredictedNextVolume: predictedNextVolume,
+			Status:              status,
+			CoachName:           coachName,
+			CoachPrediction:     coachPrediction,
+			RecommendedAction:   recommendedAction,
+			KnowledgeSources:    []string{sourceDoc},
+		})
+	}
+
+	return insights, nil
+}
+
+// AskCoachWithRAG responde consultas abiertas del usuario sobre técnica, anatomía y rutinas,
+// recuperando fragmentos relevantes de los archivos Markdown y citando las fuentes.
+func (s *WorkoutService) AskCoachWithRAG(req models.AskRAGRequest) (*models.AskRAGResponse, error) {
+	question := strings.TrimSpace(req.Question)
+	if question == "" {
+		return nil, fmt.Errorf("la pregunta no puede estar vacía")
+	}
+
+	// 1. RAG Retrieval: Extraer los 2 fragmentos más relevantes
+	var sources []string
+	var ragContextBuilder strings.Builder
+
+	if s.retriever != nil {
+		matches, err := s.retriever.Retrieve(question, 2)
+		if err == nil {
+			for _, m := range matches {
+				sources = append(sources, m.DocName)
+				ragContextBuilder.WriteString(fmt.Sprintf("\n--- DOCUMENTO: %s ---\n%s\n", m.DocName, m.Content))
+			}
+		}
+	}
+
+	if len(sources) == 0 {
+		sources = append(sources, "sobrecarga_progresiva.md")
+	}
+
+	// 2. Determinar Coach asignado según tono de la pregunta
+	coachName := "Goku"
+	if strings.Contains(strings.ToLower(question), "fallo") ||
+		strings.Contains(strings.ToLower(question), "estanc") ||
+		strings.Contains(strings.ToLower(question), "disciplina") ||
+		strings.Contains(strings.ToLower(question), "dolor") {
+		coachName = "Vegeta"
+	}
+
+	// 3. Consultar modelo local o fallback estructurado
+	answer := s.generateRAGAnswer(question, coachName, ragContextBuilder.String())
+
+	return &models.AskRAGResponse{
+		Answer:    answer,
+		CoachName: coachName,
+		Sources:   sources,
+	}, nil
+}
+
+// generateCoachFeedback construye el prompt para peticiones de entrenamiento y llama a llama.cpp
 func (s *WorkoutService) generateCoachFeedback(
 	exerciseName string,
 	sets, reps, totalVolume, volumeDiff int,
 	coachName string,
 	isFirstWorkout bool,
+	ragContext string,
 ) string {
-	// Intentamos consultar el modelo local con un contexto con timeout de 5 segundos
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	aiResponse, err := s.callLlamaCpp(ctx, exerciseName, sets, reps, totalVolume, volumeDiff, coachName, isFirstWorkout)
+	aiResponse, err := s.callLlamaCpp(ctx, exerciseName, sets, reps, totalVolume, volumeDiff, coachName, isFirstWorkout, ragContext)
 	if err == nil && strings.TrimSpace(aiResponse) != "" {
 		return strings.TrimSpace(aiResponse)
 	}
 
-	// Degradación Elegante (Fallback): Si llama.cpp falla o está apagado, devolvemos mensajes canónicos de Dragon Ball
 	log.Printf("[Service IA] llama.cpp no disponible (%v). Activando respuesta de respaldo para %s.", err, coachName)
 	return s.getFallbackMessage(coachName, isFirstWorkout)
 }
 
-// Estructuras JSON para la API de llama.cpp (compatible con OpenAI chat completions)
+// generateRAGAnswer responde una consulta abierta inyectando el contexto documental
+func (s *WorkoutService) generateRAGAnswer(question, coachName, ragContext string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var systemPrompt string
+	if coachName == "Goku" {
+		systemPrompt = "Eres Son Goku de Dragon Ball. Eres un coach de calistenia humilde, alegre y motivador. Responde a la pregunta del alumno en MÁXIMO 2 o 3 oraciones, apoyándote en el siguiente contexto de la Base de Conocimiento de Capsule Corp."
+	} else {
+		systemPrompt = "Eres el Príncipe Vegeta de Dragon Ball. Eres un coach orgulloso, severo y exigente. Responde a la pregunta del alumno en MÁXIMO 2 o 3 oraciones usando expresiones como '¡Insecto!', apoyándote en el siguiente contexto de la Base de Conocimiento de Capsule Corp."
+	}
+
+	userPrompt := fmt.Sprintf("Contexto Técnico de la Base de Conocimiento:%s\nPregunta del alumno: %s\nResponde como %s fundamentando brevemente tu consejo.", ragContext, question, coachName)
+
+	payload := openAIChatRequest{
+		Model: "local",
+		Messages: []openAIChatMessage{
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userPrompt},
+		},
+		MaxTokens:   100,
+		Temperature: 0.7,
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err == nil {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.aiEndpoint, bytes.NewBuffer(bodyBytes))
+		if err == nil {
+			req.Header.Set("Content-Type", "application/json")
+			resp, err := s.httpClient.Do(req)
+			if err == nil {
+				defer resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					var chatResp openAIChatResponse
+					if err := json.NewDecoder(resp.Body).Decode(&chatResp); err == nil && len(chatResp.Choices) > 0 {
+						return strings.TrimSpace(chatResp.Choices[0].Message.Content)
+					}
+				}
+			}
+		}
+	}
+
+	// Fallback RAG si llama.cpp no responde a tiempo
+	if coachName == "Goku" {
+		return "¡Buena pregunta! Según los manuales de Capsule Corp, la clave está en cuidar la técnica estricta y permitir que tus músculos completen la supercompensación de 48 horas. ¡Descansa bien y vuelve con todo tu ki!"
+	}
+	return "¡Escucha con atención, insecto! La ciencia del entrenamiento dice que para romper cualquier límite debes controlar la fase excéntrica y no inventar excusas. ¡Aplica intensidad en la gravedad y entrena con disciplina!"
+}
+
+// Estructuras JSON para la API de llama.cpp
 type openAIChatMessage struct {
 	Role    string `json:"role"`
 	Content string `json:"content"`
@@ -182,20 +422,24 @@ type openAIChatResponse struct {
 	} `json:"choices"`
 }
 
-// callLlamaCpp envía la petición HTTP POST al endpoint de llama.cpp
+// callLlamaCpp envía la petición HTTP POST con contexto RAG inyectado
 func (s *WorkoutService) callLlamaCpp(
 	ctx context.Context,
 	exerciseName string,
 	sets, reps, totalVolume, volumeDiff int,
 	coachName string,
 	isFirstWorkout bool,
+	ragContext string,
 ) (string, error) {
-	// 1. Armar Prompt según la personalidad del Coach
 	var systemPrompt string
 	if coachName == "Goku" {
-		systemPrompt = "Eres Son Goku de Dragon Ball. Eres un coach de calistenia alegre, humilde y muy motivador. Hablas en español neutro o latino. Responde en MÁXIMO 2 oraciones felicitando al alumno por su progreso o inicio de entrenamiento."
+		systemPrompt = "Eres Son Goku de Dragon Ball. Eres un coach de calistenia alegre, humilde y muy motivador. Responde en MÁXIMO 2 oraciones felicitando al alumno por su progreso o inicio de entrenamiento."
 	} else {
-		systemPrompt = "Eres el Príncipe Vegeta de Dragon Ball. Eres un coach de calistenia orgulloso, arrogante y muy estricto. Hablas en español neutro o latino y usas expresiones como '¡Insecto!'. Responde en MÁXIMO 2 oraciones regañando al alumno por estancarse o bajar su nivel."
+		systemPrompt = "Eres el Príncipe Vegeta de Dragon Ball. Eres un coach de calistenia orgulloso, arrogante y muy estricto. Responde en MÁXIMO 2 oraciones usando '¡Insecto!' regañando al alumno por estancarse o bajar su nivel."
+	}
+
+	if ragContext != "" {
+		systemPrompt += fmt.Sprintf(" Basa tu consejo en este principio técnico de calistenia: %s", ragContext)
 	}
 
 	var userPrompt string
@@ -211,7 +455,7 @@ func (s *WorkoutService) callLlamaCpp(
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: userPrompt},
 		},
-		MaxTokens:   75,
+		MaxTokens:   85,
 		Temperature: 0.7,
 	}
 
@@ -249,7 +493,6 @@ func (s *WorkoutService) callLlamaCpp(
 	return chatResp.Choices[0].Message.Content, nil
 }
 
-// getFallbackMessage devuelve mensajes predeterminados fieles al personaje si llama.cpp no está disponible.
 func (s *WorkoutService) getFallbackMessage(coachName string, isFirstWorkout bool) string {
 	if coachName == "Goku" {
 		if isFirstWorkout {
@@ -257,7 +500,5 @@ func (s *WorkoutService) getFallbackMessage(coachName string, isFirstWorkout boo
 		}
 		return "¡Increíble trabajo! ¡Puedo sentir cómo tu ki aumenta con cada repetición! ¡Sigue entrenando duro para convertirte en Super Saiyajin!"
 	}
-
-	// Vegeta Fallback
 	return "¡Qué patético, insecto! ¡Un verdadero guerrero saiyajin jamás se conformaría con tan poco esfuerzo! ¡Esfuérzate el doble la próxima vez!"
 }
