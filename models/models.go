@@ -23,7 +23,6 @@ type WorkoutLog struct {
 }
 
 // CreateWorkoutRequest es el DTO recibido desde el Frontend al registrar un ejercicio.
-// El usuario solo envía el ejercicio, series y repeticiones.
 type CreateWorkoutRequest struct {
 	ExerciseID int `json:"exercise_id"`
 	Sets       int `json:"sets"`
@@ -44,4 +43,49 @@ type WorkoutResponse struct {
 	CoachName    string    `json:"coach_name"`
 	CoachMessage string    `json:"coach_message"`
 	CreatedAt    time.Time `json:"created_at"`
+}
+
+// KnowledgeChunk representa un fragmento de texto indexado en el vector store.
+type KnowledgeChunk struct {
+	ID         int       `json:"id"`
+	DocName    string    `json:"doc_name"`
+	ChunkIndex int       `json:"chunk_index"`
+	Content    string    `json:"content"`
+	Embedding  []float32 `json:"embedding"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
+// ChunkMatch representa una coincidencia recuperada mediante similitud coseno.
+type ChunkMatch struct {
+	DocName string  `json:"doc_name"`
+	Content string  `json:"content"`
+	Score   float32 `json:"score"`
+}
+
+// AskRAGRequest es la solicitud del usuario para consultar a la base de conocimiento.
+type AskRAGRequest struct {
+	Question string `json:"question"`
+}
+
+// AskRAGResponse es la respuesta generada con citas de los documentos recuperados.
+type AskRAGResponse struct {
+	Answer    string   `json:"answer"`
+	CoachName string   `json:"coach_name"`
+	Sources   []string `json:"sources"`
+}
+
+// AnalyticsInsight representa el análisis de patrones, tendencias y predicciones por ejercicio.
+type AnalyticsInsight struct {
+	ExerciseID          int      `json:"exercise_id"`
+	ExerciseName        string   `json:"exercise_name"`
+	TotalSessions       int      `json:"total_sessions"`
+	AverageVolume       float64  `json:"average_volume"`
+	VolumeTrend         string   `json:"volume_trend"`       // "Ascendente", "Estancado", "Descendente"
+	WeeklyGrowthRate    float64  `json:"weekly_growth_rate"` // % de cambio promedio por sesión
+	PredictedNextVolume int      `json:"predicted_next_volume"`
+	Status              string   `json:"status"` // "Sobrecarga Óptima", "Meseta / Estancamiento", "Fatiga Detectada"
+	CoachName           string   `json:"coach_name"`
+	CoachPrediction     string   `json:"coach_prediction"`
+	RecommendedAction   string   `json:"recommended_action"`
+	KnowledgeSources    []string `json:"knowledge_sources"`
 }

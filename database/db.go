@@ -64,6 +64,17 @@ func createTables(db *sql.DB) error {
 		created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
 		FOREIGN KEY (exercise_id) REFERENCES exercises(id)
 	);
+
+	CREATE TABLE IF NOT EXISTS knowledge_chunks (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		doc_name TEXT NOT NULL,
+		chunk_index INTEGER NOT NULL,
+		content TEXT NOT NULL,
+		embedding TEXT NOT NULL,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_chunks_doc ON knowledge_chunks(doc_name);
 	`
 	_, err := db.Exec(query)
 	return err
