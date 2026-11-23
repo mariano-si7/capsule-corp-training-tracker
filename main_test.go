@@ -116,6 +116,10 @@ func TestFullApplicationIntegration(t *testing.T) {
 	svc := service.NewWorkoutService(repo, retriever, "http://127.0.0.1:54321/v1/chat/completions")
 	handler := handlers.NewWorkoutHandler(svc)
 
+	sessionRepo := repository.NewSessionRepository(db)
+	sessionSvc := service.NewSessionService(sessionRepo, repo, retriever, "http://127.0.0.1:54321/v1/chat/completions")
+	sessionHandler := handlers.NewSessionHandler(sessionSvc)
+
 	app := fiber.New()
 	app.Use(cors.New(cors.Config{
 		AllowOrigins: []string{"*"},
@@ -129,6 +133,10 @@ func TestFullApplicationIntegration(t *testing.T) {
 	api.Post("/workouts", handler.CreateWorkout)
 	api.Get("/analytics/insights", handler.GetAnalyticsInsights)
 	api.Post("/rag/ask", handler.AskCoach)
+
+	api.Post("/sessions/checkin", sessionHandler.RegisterDailyCheckin)
+	api.Get("/sessions/history", sessionHandler.GetSessionHistory)
+	api.Get("/sessions/today", sessionHandler.GetTodaySession)
 
 	app.Use("/", static.New("./frontend/dist"))
 
@@ -232,5 +240,58 @@ func TestFullApplicationIntegration(t *testing.T) {
 			t.Fatalf("Respuesta RAG vacía o sin fuentes: %+v", ragResp)
 		}
 		t.Logf("✓ POST /api/rag/ask respondió exitosamente: Coach=%s, Fuentes=%v", ragResp.CoachName, ragResp.Sources)
+	}
+
+	// 6. Probar POST /api/sessions/checkin (Check-in Diario Multi-ejercicio)
+	{
+		checkinPayload := models.DailyCheckinRequest{
+			SessionDate: "2026-11-22",
+			Notes:       "Rutina completa de calistenia",
+			Exercises: []models.CheckinExerciseItem{
+				{ExerciseID: 1, Sets: 3, Reps: 10}, // Dominadas: 30
+				{ExerciseID: 2, Sets: 3, Reps: 12}, // Fondos: 36
+				{ExerciseID: 4, Sets: 4, Reps: 15}, // Sentadillas: 60
+			},
+		}
+		body, _ := json.Marshal(checkinPayload)
+		req := httptest.NewRequest("POST", "/api/sessions/checkin", bytes.NewBuffer(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != fiber.StatusCreated {
+			t.Fatalf("POST /api/sessions/checkin falló: status=%d, err=%v", resp.StatusCode, err)
+		}
+		var sessionResp models.DailySessionResponse
+		if err := json.NewDecoder(resp.Body).Decode(&sessionResp); err != nil {
+			t.Fatalf("Error al decodificar checkin response: %v", err)
+		}
+		resp.Body.Close()
+
+		if sessionResp.TotalVolume != 126 {
+			t.Errorf("Volumen de checkin esperado 126, obtenido: %d", sessionResp.TotalVolume)
+		}
+		if len(sessionResp.Exercises) != 3 {
+			t.Errorf("Se esperaban 3 ejercicios en la sesión, obtenidos: %d", len(sessionResp.Exercises))
+		}
+		t.Logf("✓ POST /api/sessions/checkin completado: Fecha=%s, Volumen=%d reps, Balance='%s', Coach=%s",
+			sessionResp.SessionDate, sessionResp.TotalVolume, sessionResp.BalanceStatus, sessionResp.CoachName)
+	}
+
+	// 7. Probar GET /api/sessions/history
+	{
+		req := httptest.NewRequest("GET", "/api/sessions/history", nil)
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("GET /api/sessions/history falló: status=%d, err=%v", resp.StatusCode, err)
+		}
+		var history []models.DailySessionResponse
+		if err := json.NewDecoder(resp.Body).Decode(&history); err != nil {
+			t.Fatalf("Error al decodificar historial de sesiones: %v", err)
+		}
+		resp.Body.Close()
+
+		if len(history) != 1 {
+			t.Errorf("Se esperaba 1 sesión en historial diario, obtenidas: %d", len(history))
+		}
+		t.Logf("✓ GET /api/sessions/history retornó %d sesiones diarias con sus ejercicios", len(history))
 	}
 }

@@ -39,14 +39,18 @@ func main() {
 	}
 
 	// 3. Inyección Manual de Dependencias (Wiring entre capas)
-	// Database -> Repository -> Retriever -> Service -> Handlers
+	// Database -> Repositories -> Retriever -> Services -> Handlers
 	workoutRepo := repository.NewWorkoutRepository(db)
 	workoutService := service.NewWorkoutService(workoutRepo, retriever, "http://127.0.0.1:8080/v1/chat/completions")
 	workoutHandler := handlers.NewWorkoutHandler(workoutService)
 
+	sessionRepo := repository.NewSessionRepository(db)
+	sessionService := service.NewSessionService(sessionRepo, workoutRepo, retriever, "http://127.0.0.1:8080/v1/chat/completions")
+	sessionHandler := handlers.NewSessionHandler(sessionService)
+
 	// 4. Crear aplicación Fiber v3
 	app := fiber.New(fiber.Config{
-		AppName: "Capsule Corp Training Tracker API v3 + RAG",
+		AppName: "Capsule Corp Training Tracker API v3 + RAG & Daily Check-in",
 	})
 
 	// 5. Middlewares globales
@@ -59,13 +63,18 @@ func main() {
 		AllowMethods: []string{"GET", "POST", "OPTIONS"},
 	}))
 
-	// 6. Registro de Endpoints REST (MVP + RAG & Analytics)
+	// 6. Registro de Endpoints REST (MVP + RAG & Analytics + Daily Sessions)
 	api := app.Group("/api")
 	api.Get("/exercises", workoutHandler.GetExercises)
 	api.Get("/workouts", workoutHandler.GetWorkouts)
 	api.Post("/workouts", workoutHandler.CreateWorkout)
 	api.Get("/analytics/insights", workoutHandler.GetAnalyticsInsights)
 	api.Post("/rag/ask", workoutHandler.AskCoach)
+
+	// Endpoints para Check-in Diario y Sesiones Multi-ejercicio por Fecha
+	api.Post("/sessions/checkin", sessionHandler.RegisterDailyCheckin)
+	api.Get("/sessions/history", sessionHandler.GetSessionHistory)
+	api.Get("/sessions/today", sessionHandler.GetTodaySession)
 
 	// 7. Servir Frontend estático compilado en Vue 3 + Vuetify 3
 	app.Use("/", static.New("./frontend/dist"))

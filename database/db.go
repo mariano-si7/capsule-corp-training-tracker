@@ -75,6 +75,32 @@ func createTables(db *sql.DB) error {
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_chunks_doc ON knowledge_chunks(doc_name);
+
+	CREATE TABLE IF NOT EXISTS daily_sessions (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		session_date TEXT NOT NULL UNIQUE,
+		total_volume INTEGER NOT NULL,
+		volume_diff INTEGER NOT NULL,
+		coach_name TEXT NOT NULL,
+		coach_feedback TEXT NOT NULL,
+		balance_status TEXT NOT NULL,
+		notes TEXT,
+		created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+	);
+
+	CREATE TABLE IF NOT EXISTS session_exercises (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		session_id INTEGER NOT NULL,
+		exercise_id INTEGER NOT NULL,
+		sets INTEGER NOT NULL,
+		reps INTEGER NOT NULL,
+		volume INTEGER NOT NULL,
+		FOREIGN KEY (session_id) REFERENCES daily_sessions(id) ON DELETE CASCADE,
+		FOREIGN KEY (exercise_id) REFERENCES exercises(id)
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_sessions_date ON daily_sessions(session_date);
+	CREATE INDEX IF NOT EXISTS idx_session_ex ON session_exercises(session_id);
 	`
 	_, err := db.Exec(query)
 	return err

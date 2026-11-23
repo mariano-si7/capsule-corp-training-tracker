@@ -89,3 +89,54 @@ type AnalyticsInsight struct {
 	RecommendedAction   string   `json:"recommended_action"`
 	KnowledgeSources    []string `json:"knowledge_sources"`
 }
+
+// CheckinExerciseItem representa un ejercicio individual dentro de un check-in diario.
+type CheckinExerciseItem struct {
+	ExerciseID int `json:"exercise_id"`
+	Sets       int `json:"sets"`
+	Reps       int `json:"reps"`
+}
+
+// DailyCheckinRequest es el DTO recibido al completar el check-in diario con múltiples ejercicios.
+type DailyCheckinRequest struct {
+	SessionDate string                `json:"session_date"` // YYYY-MM-DD (opcional, defaults a hoy)
+	Notes       string                `json:"notes"`
+	Exercises   []CheckinExerciseItem `json:"exercises"`
+}
+
+// SessionExerciseDetail es el detalle enriquecido de un ejercicio en la sesión diaria.
+type SessionExerciseDetail struct {
+	ExerciseID   int    `json:"exercise_id"`
+	ExerciseName string `json:"exercise_name"`
+	MuscleGroup  string `json:"muscle_group"`
+	Sets         int    `json:"sets"`
+	Reps         int    `json:"reps"`
+	Volume       int    `json:"volume"`
+}
+
+// DailySessionResponse es el DTO devuelto con la evaluación holística de la jornada de entrenamiento.
+type DailySessionResponse struct {
+	ID            int                     `json:"id"`
+	SessionDate   string                  `json:"session_date"`
+	TotalVolume   int                     `json:"total_volume"`
+	VolumeDiff    int                     `json:"volume_diff"`
+	CoachName     string                  `json:"coach_name"`
+	CoachFeedback string                  `json:"coach_feedback"`
+	BalanceStatus string                  `json:"balance_status"`
+	Notes         string                  `json:"notes"`
+	Exercises     []SessionExerciseDetail `json:"exercises"`
+	CreatedAt     time.Time               `json:"created_at"`
+}
+
+// DailySessionRecord es la entidad interna para la tabla daily_sessions.
+type DailySessionRecord struct {
+	ID            int
+	SessionDate   string
+	TotalVolume   int
+	VolumeDiff    int
+	CoachName     string
+	CoachFeedback string
+	BalanceStatus string
+	Notes         string
+	CreatedAt     time.Time
+}
