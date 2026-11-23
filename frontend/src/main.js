@@ -11,15 +11,15 @@ import '@mdi/font/css/materialdesignicons.css'
 const capsuleCorpDarkTheme = {
   dark: true,
   colors: {
-    background: '#0B0F19', // Fondo cámara de gravedad
-    surface: '#151C2C',    // Tarjetas estilo terminal
-    'surface-variant': '#1E293B',
-    primary: '#FF7700',    // Naranja Dogi de Goku
-    secondary: '#1A73E8',  // Azul Saiyajin
+    background: '#121212', // Fondos oscuros espaciales de Capsule Corp
+    surface: '#1E1E2F',    // Tarjetas terminal espaciales
+    'surface-variant': '#26263A',
+    primary: '#FF6F00',    // Naranja Dogi de Goku
+    secondary: '#0D47A1',  // Azul marino Saiyajin
     accent: '#00E676',     // Verde Shenlong / Piccolo
-    success: '#00E676',    // Verde victoria
+    success: '#00E676',    // Verde victoria Shenlong
     error: '#FF3D00',      // Rojo advertencia / Kaioken
-    warning: '#FFD600',    // Amarillo Super Saiyajin
+    warning: '#FFD700',    // Dorado Super Saiyajin
     info: '#00E5FF',       // Cyan Capsule Corp
   },
 }

@@ -27,7 +27,7 @@ func (r *WorkoutRepository) GetAllExercises() ([]models.Exercise, error) {
 	}
 	defer rows.Close()
 
-	var exercises []models.Exercise
+	exercises := make([]models.Exercise, 0)
 	for rows.Next() {
 		var ex models.Exercise
 		if err := rows.Scan(&ex.ID, &ex.Name, &ex.MuscleGroup); err != nil {
@@ -116,7 +116,7 @@ func (r *WorkoutRepository) GetWorkoutsByExercise(exerciseID int, limit int) ([]
 	}
 	defer rows.Close()
 
-	var logs []models.WorkoutLog
+	logs := make([]models.WorkoutLog, 0)
 	for rows.Next() {
 		var log models.WorkoutLog
 		err := rows.Scan(
@@ -196,7 +196,7 @@ func (r *WorkoutRepository) GetRecentWorkouts(limit int) ([]models.WorkoutRespon
 	}
 	defer rows.Close()
 
-	var workouts []models.WorkoutResponse
+	workouts := make([]models.WorkoutResponse, 0)
 	for rows.Next() {
 		var w models.WorkoutResponse
 		err := rows.Scan(

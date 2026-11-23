@@ -149,7 +149,7 @@ func (s *WorkoutService) GetAnalyticsInsights() ([]models.AnalyticsInsight, erro
 		return nil, fmt.Errorf("error al consultar ejercicios para insights: %w", err)
 	}
 
-	var insights []models.AnalyticsInsight
+	insights := make([]models.AnalyticsInsight, 0)
 
 	for _, ex := range exercises {
 		logs, err := s.repo.GetWorkoutsByExercise(ex.ID, 10)
@@ -296,7 +296,7 @@ func (s *WorkoutService) AskCoachWithRAG(req models.AskRAGRequest) (*models.AskR
 	}
 
 	// 1. RAG Retrieval: Extraer los 2 fragmentos más relevantes
-	var sources []string
+	sources := make([]string, 0)
 	var ragContextBuilder strings.Builder
 
 	if s.retriever != nil {

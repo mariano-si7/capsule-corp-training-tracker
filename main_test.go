@@ -1,0 +1,236 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/cors"
+	"github.com/gofiber/fiber/v3/middleware/static"
+
+	"capsule-corp-training/database"
+	"capsule-corp-training/handlers"
+	"capsule-corp-training/models"
+	"capsule-corp-training/rag"
+	"capsule-corp-training/repository"
+	"capsule-corp-training/service"
+)
+
+// TestStaticFrontendServing valida que Fiber v3 sirva correctamente los archivos estáticos
+// compilados en frontend/dist (index.html, JS y CSS).
+func TestStaticFrontendServing(t *testing.T) {
+	app := fiber.New()
+	app.Use("/", static.New("./frontend/dist"))
+
+	// 1. Probar GET / debe retornar 200 y el index.html de Vue
+	req := httptest.NewRequest("GET", "/", nil)
+	resp, err := app.Test(req)
+	if err != nil {
+		t.Fatalf("Fallo en la petición HTTP a la raíz: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("Código de estado esperado 200 OK para '/', obtenido: %d", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("Error al leer el cuerpo de la respuesta: %v", err)
+	}
+
+	bodyStr := string(body)
+	if !strings.Contains(bodyStr, "Capsule Corp") {
+		t.Errorf("El HTML servido no contiene 'Capsule Corp'. Contenido: %s", bodyStr)
+	}
+	if !strings.Contains(bodyStr, `id="app"`) {
+		t.Errorf("El HTML servido no contiene el montaje de Vue id='app'. Contenido: %s", bodyStr)
+	}
+
+	t.Logf("✓ Frontend estático compilado servido correctamente por Fiber (Tamaño HTML: %d bytes)", len(bodyStr))
+
+	// 2. Verificar que los assets compilados (.js y .css) existan y se sirvan con 200 OK
+	assetFiles, err := os.ReadDir("./frontend/dist/assets")
+	if err != nil {
+		t.Fatalf("No se pudo leer el directorio de assets compilados: %v", err)
+	}
+
+	foundJS := false
+	foundCSS := false
+	for _, entry := range assetFiles {
+		if strings.HasSuffix(entry.Name(), ".js") {
+			foundJS = true
+			assetReq := httptest.NewRequest("GET", "/assets/"+entry.Name(), nil)
+			assetResp, err := app.Test(assetReq)
+			if err != nil || assetResp.StatusCode != fiber.StatusOK {
+				t.Errorf("Fallo al servir archivo JS %s: status %d", entry.Name(), assetResp.StatusCode)
+			}
+			assetResp.Body.Close()
+		}
+		if strings.HasSuffix(entry.Name(), ".css") {
+			foundCSS = true
+			assetReq := httptest.NewRequest("GET", "/assets/"+entry.Name(), nil)
+			assetResp, err := app.Test(assetReq)
+			if err != nil || assetResp.StatusCode != fiber.StatusOK {
+				t.Errorf("Fallo al servir archivo CSS %s: status %d", entry.Name(), assetResp.StatusCode)
+			}
+			assetResp.Body.Close()
+		}
+	}
+
+	if !foundJS || !foundCSS {
+		t.Errorf("No se encontraron assets JS o CSS en frontend/dist/assets")
+	} else {
+		t.Logf("✓ Bundles JS y CSS estáticos verificados exitosamente con Fiber v3")
+	}
+}
+
+// TestFullApplicationIntegration valida el flujo completo de la aplicación (Base de Datos + RAG + API REST + Frontend estático)
+func TestFullApplicationIntegration(t *testing.T) {
+	tempDB := filepath.Join(t.TempDir(), "test_integration.db")
+
+	db, err := database.InitDB(tempDB)
+	if err != nil {
+		t.Fatalf("Error al inicializar DB de prueba: %v", err)
+	}
+	defer db.Close()
+
+	embedder := rag.NewEmbedder("http://127.0.0.1:54321/v1/embeddings")
+	_, err = rag.IngestKnowledgeBase(db, "./knowledge_base", embedder)
+	if err != nil {
+		t.Fatalf("Error al ingerir base de conocimiento: %v", err)
+	}
+
+	retriever := rag.NewRetriever(db, embedder)
+	if err := retriever.Warmup(); err != nil {
+		t.Fatalf("Error en warmup del retriever: %v", err)
+	}
+
+	repo := repository.NewWorkoutRepository(db)
+	svc := service.NewWorkoutService(repo, retriever, "http://127.0.0.1:54321/v1/chat/completions")
+	handler := handlers.NewWorkoutHandler(svc)
+
+	app := fiber.New()
+	app.Use(cors.New(cors.Config{
+		AllowOrigins: []string{"*"},
+		AllowHeaders: []string{"Origin, Content-Type, Accept"},
+		AllowMethods: []string{"GET", "POST", "OPTIONS"},
+	}))
+
+	api := app.Group("/api")
+	api.Get("/exercises", handler.GetExercises)
+	api.Get("/workouts", handler.GetWorkouts)
+	api.Post("/workouts", handler.CreateWorkout)
+	api.Get("/analytics/insights", handler.GetAnalyticsInsights)
+	api.Post("/rag/ask", handler.AskCoach)
+
+	app.Use("/", static.New("./frontend/dist"))
+
+	// 1. Probar GET /api/exercises
+	{
+		req := httptest.NewRequest("GET", "/api/exercises", nil)
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("GET /api/exercises falló: status=%d, err=%v", resp.StatusCode, err)
+		}
+		var exercises []models.Exercise
+		if err := json.NewDecoder(resp.Body).Decode(&exercises); err != nil {
+			t.Fatalf("Error al decodificar ejercicios: %v", err)
+		}
+		resp.Body.Close()
+		if len(exercises) != 5 {
+			t.Fatalf("Se esperaban 5 ejercicios, obtenidos: %d", len(exercises))
+		}
+		t.Logf("✓ GET /api/exercises retornó 5 ejercicios correctamente")
+	}
+
+	// 2. Probar GET /api/workouts con base de datos vacía (no debe retornar null, sino [])
+	{
+		req := httptest.NewRequest("GET", "/api/workouts", nil)
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("GET /api/workouts falló: status=%d, err=%v", resp.StatusCode, err)
+		}
+		bodyBytes, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if strings.TrimSpace(string(bodyBytes)) == "null" {
+			t.Fatalf("GET /api/workouts no debe retornar JSON 'null', debe ser '[]'")
+		}
+		t.Logf("✓ GET /api/workouts con BD vacía retorna array JSON válido")
+	}
+
+	// 3. Probar POST /api/workouts (registro de Ki)
+	{
+		payload := models.CreateWorkoutRequest{
+			ExerciseID: 1, // Dominadas
+			Sets:       4,
+			Reps:       10,
+		}
+		body, _ := json.Marshal(payload)
+		req := httptest.NewRequest("POST", "/api/workouts", bytes.NewBuffer(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != fiber.StatusCreated {
+			t.Fatalf("POST /api/workouts falló: status=%d, err=%v", resp.StatusCode, err)
+		}
+		var workout models.WorkoutResponse
+		if err := json.NewDecoder(resp.Body).Decode(&workout); err != nil {
+			t.Fatalf("Error al decodificar workout creado: %v", err)
+		}
+		resp.Body.Close()
+
+		if workout.ExerciseName != "Dominadas" || workout.TotalVolume != 40 || workout.CoachName != "Goku" {
+			t.Fatalf("Datos del workout no esperados: %+v", workout)
+		}
+		t.Logf("✓ POST /api/workouts registró sesión de Ki exitosamente: ID=%d, Coach=%s", workout.ID, workout.CoachName)
+	}
+
+	// 4. Probar GET /api/analytics/insights
+	{
+		req := httptest.NewRequest("GET", "/api/analytics/insights", nil)
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("GET /api/analytics/insights falló: status=%d, err=%v", resp.StatusCode, err)
+		}
+		var insights []models.AnalyticsInsight
+		if err := json.NewDecoder(resp.Body).Decode(&insights); err != nil {
+			t.Fatalf("Error al decodificar insights: %v", err)
+		}
+		resp.Body.Close()
+
+		if len(insights) != 5 {
+			t.Fatalf("Se esperaban 5 insights (1 por ejercicio), obtenidos: %d", len(insights))
+		}
+		t.Logf("✓ GET /api/analytics/insights retornó 5 insights con citas RAG")
+	}
+
+	// 5. Probar POST /api/rag/ask
+	{
+		askPayload := models.AskRAGRequest{
+			Question: "¿Cómo aplico sobrecarga progresiva en calistenia?",
+		}
+		body, _ := json.Marshal(askPayload)
+		req := httptest.NewRequest("POST", "/api/rag/ask", bytes.NewBuffer(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		if err != nil || resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("POST /api/rag/ask falló: status=%d, err=%v", resp.StatusCode, err)
+		}
+		var ragResp models.AskRAGResponse
+		if err := json.NewDecoder(resp.Body).Decode(&ragResp); err != nil {
+			t.Fatalf("Error al decodificar respuesta RAG: %v", err)
+		}
+		resp.Body.Close()
+
+		if strings.TrimSpace(ragResp.Answer) == "" || len(ragResp.Sources) == 0 {
+			t.Fatalf("Respuesta RAG vacía o sin fuentes: %+v", ragResp)
+		}
+		t.Logf("✓ POST /api/rag/ask respondió exitosamente: Coach=%s, Fuentes=%v", ragResp.CoachName, ragResp.Sources)
+	}
+}
