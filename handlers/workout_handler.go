@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/gofiber/fiber/v3"
 	"capsule-corp-training/models"
@@ -76,4 +77,45 @@ func (h *WorkoutHandler) CreateWorkout(c fiber.Ctx) error {
 	}
 
 	return c.Status(fiber.StatusCreated).JSON(response)
+}
+
+// GetAnalyticsInsights maneja GET /api/analytics/insights
+// Retorna el análisis de tendencias, patrones, detección de estancamiento y predicciones de volumen
+// para cada uno de los ejercicios registrados, enriquecido con la base de conocimiento RAG.
+func (h *WorkoutHandler) GetAnalyticsInsights(c fiber.Ctx) error {
+	insights, err := h.service.GetAnalyticsInsights()
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "Error al calcular las métricas analíticas: " + err.Error(),
+		})
+	}
+	return c.Status(fiber.StatusOK).JSON(insights)
+}
+
+// AskCoach maneja POST /api/rag/ask
+// Recibe una pregunta en lenguaje natural, consulta la base de conocimiento vía RAG
+// y retorna la respuesta del Coach (Goku o Vegeta) con citas bibliográficas.
+func (h *WorkoutHandler) AskCoach(c fiber.Ctx) error {
+	var req models.AskRAGRequest
+
+	if err := c.Bind().Body(&req); err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error": "Cuerpo de petición inválido: asegúrese de enviar un JSON con la propiedad 'question'",
+		})
+	}
+
+	if strings.TrimSpace(req.Question) == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{
+			"error": "La pregunta no puede estar vacía",
+		})
+	}
+
+	response, err := h.service.AskCoachWithRAG(req)
+	if err != nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{
+			"error": "Error al procesar la consulta con el Coach RAG: " + err.Error(),
+		})
+	}
+
+	return c.Status(fiber.StatusOK).JSON(response)
 }

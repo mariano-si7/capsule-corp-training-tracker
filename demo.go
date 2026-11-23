@@ -1,3 +1,5 @@
+//go:build ignore
+
 package main
 
 import (
@@ -7,6 +9,7 @@ import (
 
 	"capsule-corp-training/database"
 	"capsule-corp-training/models"
+	"capsule-corp-training/rag"
 	"capsule-corp-training/repository"
 	"capsule-corp-training/service"
 )
@@ -25,7 +28,10 @@ func main() {
 	defer db.Close()
 
 	repo := repository.NewWorkoutRepository(db)
-	svc := service.NewWorkoutService(repo, "http://127.0.0.1:8080/v1/chat/completions")
+	embedder := rag.NewEmbedder("")
+	retriever := rag.NewRetriever(db, embedder)
+	_ = retriever.Warmup()
+	svc := service.NewWorkoutService(repo, retriever, "http://127.0.0.1:8080/v1/chat/completions")
 	fmt.Println("[OK] Base de datos conectada, tablas creadas y servicio instanciado.")
 
 	// 2. Consultar y mostrar los 5 ejercicios base
