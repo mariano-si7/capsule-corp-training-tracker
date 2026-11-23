@@ -1190,4 +1190,99 @@ onMounted(async () => {
   50% { transform: scale(1.1); opacity: 1; filter: drop-shadow(0 0 8px #ffd700); }
   100% { transform: scale(1); opacity: 0.9; }
 }
+
+/* =========================================================================
+   CORRECCIÓN DE ALTO CONTRASTE Y TIPOGRAFÍA UI/UX (TEXTO BLANCO EN INPUTS)
+   ========================================================================= */
+
+/* Texto dentro de los inputs, selects y textareas */
+:deep(.v-field__input),
+:deep(.v-field__field input),
+:deep(.v-select__selection),
+:deep(.v-select__selection-text),
+:deep(.v-input input),
+:deep(.v-input textarea) {
+  color: #FFFFFF !important;
+  -webkit-text-fill-color: #FFFFFF !important;
+  font-family: 'Rajdhani', sans-serif !important;
+  font-weight: 700 !important;
+  font-size: 1.05rem !important;
+  opacity: 1 !important;
+}
+
+/* Etiquetas flotantes de los inputs */
+:deep(.v-field-label),
+:deep(.v-label) {
+  color: #CFD8DC !important;
+  -webkit-text-fill-color: #CFD8DC !important;
+  font-family: 'Rajdhani', sans-serif !important;
+  font-weight: 600 !important;
+  font-size: 0.95rem !important;
+  opacity: 0.95 !important;
+}
+
+:deep(.v-field--focused .v-field-label),
+:deep(.v-field--focused .v-label) {
+  color: #FF6F00 !important;
+  -webkit-text-fill-color: #FF6F00 !important;
+  opacity: 1 !important;
+}
+
+/* Bordes de los campos */
+:deep(.v-field__outline) {
+  color: rgba(255, 255, 255, 0.28) !important;
+}
+
+:deep(.v-field--focused .v-field__outline) {
+  color: #FF6F00 !important;
+}
+
+/* Iconos de selects e inputs */
+:deep(.v-field__append-inner .v-icon),
+:deep(.v-field__prepend-inner .v-icon) {
+  color: #FF6F00 !important;
+  opacity: 1 !important;
+}
+
+/* Selector de fecha nativo de navegador */
+:deep(input[type="date"]) {
+  color: #FFFFFF !important;
+  -webkit-text-fill-color: #FFFFFF !important;
+  color-scheme: dark !important;
+}
+
+/* Fila de cada ejercicio en la sesión */
+.exercise-row {
+  background-color: #24243a !important;
+  border: 1px solid rgba(255, 255, 255, 0.15) !important;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25) !important;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.exercise-row:hover {
+  border-color: rgba(255, 111, 0, 0.6) !important;
+  box-shadow: 0 0 12px rgba(255, 111, 0, 0.2) !important;
+}
+
+/* Menús desplegables de v-select */
+:deep(.v-list) {
+  background-color: #1e1e2f !important;
+}
+
+:deep(.v-list-item) {
+  color: #FFFFFF !important;
+}
+
+:deep(.v-list-item-title) {
+  color: #FFFFFF !important;
+  font-family: 'Rajdhani', sans-serif !important;
+  font-weight: 700 !important;
+  font-size: 1rem !important;
+}
+
+:deep(.v-list-item-subtitle) {
+  color: #B0BEC5 !important;
+  font-family: 'Rajdhani', sans-serif !important;
+  font-size: 0.85rem !important;
+}
 </style>
