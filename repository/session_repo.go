@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 
+	"capsule-corp-training/database"
 	"capsule-corp-training/models"
 )
 
@@ -12,13 +13,17 @@ type SessionRepository struct {
 	db *sql.DB
 }
 
-// NewSessionRepository es el constructor del repositorio inyectando la conexión SQLite.
+// NewSessionRepository es el constructor del repositorio inyectando la conexión.
 func NewSessionRepository(db *sql.DB) *SessionRepository {
 	return &SessionRepository{db: db}
 }
 
+// isFirebird retorna verdadero si el driver activo es Firebird.
+func (r *SessionRepository) isFirebird() bool {
+	return database.DriverName == "firebirdsql"
+}
+
 // SaveDailySession persiste un check-in diario y todos sus ejercicios en una transacción atómica.
-// Si ya existe un registro para esa fecha (session_date), actualiza los datos y reemplaza los ejercicios.
 func (r *SessionRepository) SaveDailySession(record *models.DailySessionRecord, items []models.CheckinExerciseItem) (*models.DailySessionResponse, error) {
 	tx, err := r.db.Begin()
 	if err != nil {
@@ -31,20 +36,15 @@ func (r *SessionRepository) SaveDailySession(record *models.DailySessionRecord, 
 	err = tx.QueryRow(checkQuery, record.SessionDate).Scan(&sessionID)
 
 	if err == sql.ErrNoRows {
-		// Inserción de nueva sesión
+		// Inserción de nueva sesión usando RETURNING id (estándar ANSI)
 		insertQuery := `
 		INSERT INTO daily_sessions (session_date, total_volume, volume_diff, coach_name, coach_feedback, balance_status, notes)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
+		RETURNING id
 		`
-		res, err := tx.Exec(insertQuery, record.SessionDate, record.TotalVolume, record.VolumeDiff, record.CoachName, record.CoachFeedback, record.BalanceStatus, record.Notes)
-		if err != nil {
-			return nil, fmt.Errorf("error al insertar daily_session: %w", err)
+		if err := tx.QueryRow(insertQuery, record.SessionDate, record.TotalVolume, record.VolumeDiff, record.CoachName, record.CoachFeedback, record.BalanceStatus, record.Notes).Scan(&sessionID); err != nil {
+			return nil, fmt.Errorf("error al insertar daily_session con RETURNING id: %w", err)
 		}
-		id64, err := res.LastInsertId()
-		if err != nil {
-			return nil, fmt.Errorf("error al obtener id de sesión insertada: %w", err)
-		}
-		sessionID = int(id64)
 	} else if err != nil {
 		return nil, fmt.Errorf("error al verificar existencia de sesión: %w", err)
 	} else {
@@ -58,7 +58,6 @@ func (r *SessionRepository) SaveDailySession(record *models.DailySessionRecord, 
 			return nil, fmt.Errorf("error al actualizar daily_session: %w", err)
 		}
 
-		// Limpiar ejercicios antiguos de esa fecha para reinsertar los actualizados
 		if _, err := tx.Exec("DELETE FROM session_exercises WHERE session_id = ?", sessionID); err != nil {
 			return nil, fmt.Errorf("error al limpiar ejercicios previos de la sesión: %w", err)
 		}
@@ -124,7 +123,7 @@ func (r *SessionRepository) GetDailySessionByID(sessionID int) (*models.DailySes
 	return &resp, nil
 }
 
-// GetDailySessionByDate busca una sesión por su fecha YYYY-MM-DD. Retorna nil, nil si no existe.
+// GetDailySessionByDate busca una sesión por su fecha YYYY-MM-DD.
 func (r *SessionRepository) GetDailySessionByDate(date string) (*models.DailySessionResponse, error) {
 	query := `
 	SELECT id, session_date, total_volume, volume_diff, coach_name, coach_feedback, balance_status, COALESCE(notes, ''), created_at
@@ -161,13 +160,24 @@ func (r *SessionRepository) GetDailySessionByDate(date string) (*models.DailySes
 
 // GetPreviousDailySession busca la última sesión registrada anterior a la fecha especificada.
 func (r *SessionRepository) GetPreviousDailySession(currentDate string) (*models.DailySessionResponse, error) {
-	query := `
-	SELECT id, session_date, total_volume, volume_diff, coach_name, coach_feedback, balance_status, COALESCE(notes, ''), created_at
-	FROM daily_sessions
-	WHERE session_date < ?
-	ORDER BY session_date DESC, id DESC
-	LIMIT 1
-	`
+	var query string
+	if r.isFirebird() {
+		query = `
+		SELECT FIRST 1 id, session_date, total_volume, volume_diff, coach_name, coach_feedback, balance_status, COALESCE(notes, ''), created_at
+		FROM daily_sessions
+		WHERE session_date < ?
+		ORDER BY session_date DESC, id DESC
+		`
+	} else {
+		query = `
+		SELECT id, session_date, total_volume, volume_diff, coach_name, coach_feedback, balance_status, COALESCE(notes, ''), created_at
+		FROM daily_sessions
+		WHERE session_date < ?
+		ORDER BY session_date DESC, id DESC
+		LIMIT 1
+		`
+	}
+
 	var resp models.DailySessionResponse
 	err := r.db.QueryRow(query, currentDate).Scan(
 		&resp.ID,
@@ -196,19 +206,33 @@ func (r *SessionRepository) GetPreviousDailySession(currentDate string) (*models
 	return &resp, nil
 }
 
-// GetRecentDailySessions retorna el historial de sesiones ordenadas cronológicamente de forma descendente.
+// GetRecentDailySessions retorna el historial de sesiones ordenadas cronológicamente.
 func (r *SessionRepository) GetRecentDailySessions(limit int) ([]models.DailySessionResponse, error) {
 	if limit <= 0 {
 		limit = 15
 	}
 
-	query := `
-	SELECT id, session_date, total_volume, volume_diff, coach_name, coach_feedback, balance_status, COALESCE(notes, ''), created_at
-	FROM daily_sessions
-	ORDER BY session_date DESC, id DESC
-	LIMIT ?
-	`
-	rows, err := r.db.Query(query, limit)
+	var query string
+	var rows *sql.Rows
+	var err error
+
+	if r.isFirebird() {
+		query = fmt.Sprintf(`
+		SELECT FIRST %d id, session_date, total_volume, volume_diff, coach_name, coach_feedback, balance_status, COALESCE(notes, ''), created_at
+		FROM daily_sessions
+		ORDER BY session_date DESC, id DESC
+		`, limit)
+		rows, err = r.db.Query(query)
+	} else {
+		query = `
+		SELECT id, session_date, total_volume, volume_diff, coach_name, coach_feedback, balance_status, COALESCE(notes, ''), created_at
+		FROM daily_sessions
+		ORDER BY session_date DESC, id DESC
+		LIMIT ?
+		`
+		rows, err = r.db.Query(query, limit)
+	}
+
 	if err != nil {
 		return nil, fmt.Errorf("error al consultar sesiones recientes: %w", err)
 	}
@@ -235,7 +259,7 @@ func (r *SessionRepository) GetRecentDailySessions(limit int) ([]models.DailySes
 	}
 	rows.Close()
 
-	// Ahora que la conexión única de SQLite está liberada, cargar los ejercicios de cada sesión
+	// Cargar ejercicios de cada sesión
 	for i := range sessions {
 		exs, err := r.getExercisesForSession(sessions[i].ID)
 		if err != nil {
@@ -247,7 +271,6 @@ func (r *SessionRepository) GetRecentDailySessions(limit int) ([]models.DailySes
 	return sessions, nil
 }
 
-// getExercisesForSession es una función auxiliar privada para recuperar los ejercicios asociados a una sesión con INNER JOIN.
 func (r *SessionRepository) getExercisesForSession(sessionID int) ([]models.SessionExerciseDetail, error) {
 	query := `
 	SELECT se.exercise_id, e.name, e.muscle_group, se.sets, se.reps, se.volume

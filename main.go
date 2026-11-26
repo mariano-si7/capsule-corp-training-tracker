@@ -18,34 +18,39 @@ import (
 func main() {
 	log.Println("[Capsule Corp] Iniciando sistema de entrenamiento y motor RAG...")
 
-	// 1. Inicialización de la Base de Datos SQLite (modernc.org/sqlite, sin CGO)
-	db, err := database.InitDB("capsule_tracker.db")
+	// 1. Inicialización de la Base de Datos (Firebird 5 en Docker con fallback automático a SQLite)
+	dbDSN := "sysdba:MasterKey@127.0.0.1:3050/capsule_db?charset=UTF8"
+	db, err := database.InitDB(dbDSN)
 	if err != nil {
-		log.Fatalf("Error crítico al inicializar la base de datos: %v", err)
+		log.Printf("[Database Advertencia] Firebird 5 no disponible en %s (%v). Recurriendo a SQLite local (capsule_tracker.db)...", dbDSN, err)
+		db, err = database.InitDB("capsule_tracker.db")
+		if err != nil {
+			log.Fatalf("Error crítico al inicializar la base de datos: %v", err)
+		}
 	}
 	defer db.Close()
 
-	// 2. Inicialización del Subsistema RAG (Embeddings, Ingestión y Retriever)
-	embedder := rag.NewEmbedder("http://127.0.0.1:8080/v1/embeddings")
-	if count, err := rag.IngestKnowledgeBase(db, "./knowledge_base", embedder); err != nil {
+	// 2. Inicialización del Subsistema RAG Dual-Model (Bi-Encoder BGE-Small + Cross-Encoder BGE-Reranker con Qdrant)
+	embedderClient := rag.NewEmbedderClient("http://127.0.0.1:8000")
+	if count, err := rag.IngestKnowledgeBase(db, "./knowledge_base", embedderClient); err != nil {
 		log.Printf("[RAG Advertencia] Ingestión de base de conocimiento: %v", err)
 	} else if count > 0 {
-		log.Printf("[RAG] %d fragmentos nuevos indexados en la base de datos.", count)
+		log.Printf("[RAG] %d fragmentos nuevos indexados en Qdrant y base relacional.", count)
 	}
 
-	retriever := rag.NewRetriever(db, embedder)
+	retriever := rag.NewRetriever(db, embedderClient)
 	if err := retriever.Warmup(); err != nil {
-		log.Printf("[RAG Advertencia] Warmup de vectores en memoria: %v", err)
+		log.Printf("[RAG Advertencia] Warmup de vectores en Qdrant: %v", err)
 	}
 
 	// 3. Inyección Manual de Dependencias (Wiring entre capas)
-	// Database -> Repositories -> Retriever -> Services -> Handlers
+	aiURL := "http://127.0.0.1:9090/v1/chat/completions"
 	workoutRepo := repository.NewWorkoutRepository(db)
-	workoutService := service.NewWorkoutService(workoutRepo, retriever, "http://127.0.0.1:8080/v1/chat/completions")
+	workoutService := service.NewWorkoutService(workoutRepo, retriever, aiURL)
 	workoutHandler := handlers.NewWorkoutHandler(workoutService)
 
 	sessionRepo := repository.NewSessionRepository(db)
-	sessionService := service.NewSessionService(sessionRepo, workoutRepo, retriever, "http://127.0.0.1:8080/v1/chat/completions")
+	sessionService := service.NewSessionService(sessionRepo, workoutRepo, retriever, aiURL)
 	sessionHandler := handlers.NewSessionHandler(sessionService)
 
 	// 4. Crear aplicación Fiber v3

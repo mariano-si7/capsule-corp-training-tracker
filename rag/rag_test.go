@@ -57,10 +57,10 @@ func TestIngestAndRetrieve(t *testing.T) {
 	}
 	defer db.Close()
 
-	embedder := NewEmbedder("")
+	embedderClient := NewEmbedderClient("")
 
 	// 1. Ingesta de la base de conocimiento real
-	ingestedCount, err := IngestKnowledgeBase(db, "../knowledge_base", embedder)
+	ingestedCount, err := IngestKnowledgeBase(db, "../knowledge_base", embedderClient)
 	if err != nil {
 		t.Fatalf("Error en IngestKnowledgeBase: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestIngestAndRetrieve(t *testing.T) {
 	t.Logf("✓ Fragmentos indexados exitosamente: %d", ingestedCount)
 
 	// 2. Verificar idempotencia
-	secondCount, err := IngestKnowledgeBase(db, "../knowledge_base", embedder)
+	secondCount, err := IngestKnowledgeBase(db, "../knowledge_base", embedderClient)
 	if err != nil {
 		t.Fatalf("Error en segunda llamada de ingesta: %v", err)
 	}
@@ -79,8 +79,8 @@ func TestIngestAndRetrieve(t *testing.T) {
 		t.Errorf("Idempotencia falló: el conteo cambió de %d a %d", ingestedCount, secondCount)
 	}
 
-	// 3. Probar recuperación semántica (Retriever)
-	retriever := NewRetriever(db, embedder)
+	// 3. Probar recuperación semántica (Retriever con 2-Fases y Fallback)
+	retriever := NewRetriever(db, embedderClient)
 	if err := retriever.Warmup(); err != nil {
 		t.Fatalf("Error en warmup del retriever: %v", err)
 	}
@@ -107,4 +107,34 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+func TestQdrantLiveIntegration(t *testing.T) {
+	client := NewQdrantClient("http://localhost:6333")
+	collection := "test_capsule_collection"
+	err := client.EnsureCollection(collection, 4)
+	if err != nil {
+		t.Skipf("Qdrant no disponible en localhost:6333: %v", err)
+	}
+
+	points := []QdrantPoint{
+		{ID: 1, Vector: []float32{1.0, 0.0, 0.0, 0.0}, Payload: map[string]interface{}{"topic": "Dominadas"}},
+		{ID: 2, Vector: []float32{0.0, 1.0, 0.0, 0.0}, Payload: map[string]interface{}{"topic": "Sentadillas"}},
+	}
+	if err := client.UpsertPoints(collection, points); err != nil {
+		t.Fatalf("Fallo en UpsertPoints: %v", err)
+	}
+
+	query := []float32{0.9, 0.1, 0.0, 0.0}
+	matches, err := client.Search(collection, query, 1)
+	if err != nil {
+		t.Fatalf("Fallo en Search: %v", err)
+	}
+	if len(matches) == 0 {
+		t.Fatal("Se esperaba al menos 1 resultado de Qdrant")
+	}
+	if matches[0].ID != 1 {
+		t.Errorf("Se esperaba que el punto más similar fuera ID 1, obtenido: %d", matches[0].ID)
+	}
+	t.Logf("✓ Búsqueda vectorial en Qdrant (Docker :6333) exitosa: ID=%d, Score=%.4f, Payload=%v", matches[0].ID, matches[0].Score, matches[0].Payload)
 }

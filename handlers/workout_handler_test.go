@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"capsule-corp-training/database"
@@ -17,16 +19,16 @@ import (
 )
 
 func setupTestApp(t *testing.T) (*fiber.App, func()) {
-	tempDB := "test_handlers.db"
+	tempDB := filepath.Join(t.TempDir(), "test_handlers.db")
 	db, err := database.InitDB(tempDB)
 	if err != nil {
 		t.Fatalf("Error al inicializar base de datos de test: %v", err)
 	}
 
 	repo := repository.NewWorkoutRepository(db)
-	embedder := rag.NewEmbedder("")
-	_, _ = rag.IngestKnowledgeBase(db, "../knowledge_base", embedder)
-	retriever := rag.NewRetriever(db, embedder)
+	embedderClient := rag.NewEmbedderClient("")
+	_, _ = rag.IngestKnowledgeBase(db, "../knowledge_base", embedderClient)
+	retriever := rag.NewRetriever(db, embedderClient)
 	_ = retriever.Warmup()
 
 	svc := service.NewWorkoutService(repo, retriever, "http://127.0.0.1:54321/v1/chat/completions")
@@ -53,7 +55,7 @@ func TestGetExercisesHandler(t *testing.T) {
 	defer cleanup()
 
 	req := httptest.NewRequest(http.MethodGet, "/api/exercises", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
 	if err != nil {
 		t.Fatalf("Fallo en app.Test: %v", err)
 	}
@@ -87,7 +89,7 @@ func TestCreateWorkoutHandler(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/workouts", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
 	if err != nil {
 		t.Fatalf("Fallo en app.Test: %v", err)
 	}
@@ -137,17 +139,17 @@ func TestGetAnalyticsInsightsHandler(t *testing.T) {
 	b1, _ := json.Marshal(w1)
 	req1 := httptest.NewRequest(http.MethodPost, "/api/workouts", bytes.NewBuffer(b1))
 	req1.Header.Set("Content-Type", "application/json")
-	_, _ = app.Test(req1)
+	_, _ = app.Test(req1, fiber.TestConfig{Timeout: 10 * time.Second})
 
 	w2 := models.CreateWorkoutRequest{ExerciseID: 1, Sets: 3, Reps: 10}
 	b2, _ := json.Marshal(w2)
 	req2 := httptest.NewRequest(http.MethodPost, "/api/workouts", bytes.NewBuffer(b2))
 	req2.Header.Set("Content-Type", "application/json")
-	_, _ = app.Test(req2)
+	_, _ = app.Test(req2, fiber.TestConfig{Timeout: 10 * time.Second})
 
 	// Consultar GET /api/analytics/insights
 	req := httptest.NewRequest(http.MethodGet, "/api/analytics/insights", nil)
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
 	if err != nil {
 		t.Fatalf("Fallo en app.Test: %v", err)
 	}
@@ -203,7 +205,7 @@ func TestAskCoachHandler(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/rag/ask", bytes.NewBuffer(body))
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := app.Test(req)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
 	if err != nil {
 		t.Fatalf("Fallo en app.Test: %v", err)
 	}

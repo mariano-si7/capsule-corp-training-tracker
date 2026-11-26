@@ -53,3 +53,21 @@ func TestInitDB(t *testing.T) {
 		t.Errorf("Idempotencia falló: el conteo de ejercicios cambió a %d (se esperaba 5)", count)
 	}
 }
+
+func TestInitDB_Firebird(t *testing.T) {
+	dsn := "sysdba:MasterKey@127.0.0.1:3050/capsule_db?charset=UTF8"
+	db, err := InitDB(dsn)
+	if err != nil {
+		t.Skipf("Firebird no disponible en %s: %v", dsn, err)
+	}
+	defer db.Close()
+
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM exercises").Scan(&count); err != nil {
+		t.Fatalf("Error al consultar exercises en Firebird: %v", err)
+	}
+	if count != 5 {
+		t.Errorf("Se esperaban 5 ejercicios en Firebird, obtenidos: %d", count)
+	}
+	t.Logf("✓ Conexión nativa pure-Go a Firebird 5 verificada exitosamente: %d ejercicios", count)
+}

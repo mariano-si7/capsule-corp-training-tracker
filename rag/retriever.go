@@ -3,104 +3,145 @@ package rag
 import (
 	"database/sql"
 	"fmt"
-	"sort"
-	"sync"
+	"log"
 
 	"capsule-corp-training/models"
 )
 
-// Retriever encapsula la búsqueda semántica sobre la base de conocimiento de calistenia.
+const CollectionKnowledgeBase = "knowledge_base"
+
+// Retriever orquesta el Pipeline RAG en 2 Fases (Bi-Encoder + Cross-Encoder Re-ranker) con Qdrant.
 type Retriever struct {
-	db       *sql.DB
-	embedder *Embedder
-	mu       sync.RWMutex
-	cache    []models.KnowledgeChunk
+	db             *sql.DB
+	embedderClient *EmbedderClient
+	qdrantClient   *QdrantClient
 }
 
-// NewRetriever inicializa el buscador vectorial con caché en memoria para máxima velocidad.
-func NewRetriever(db *sql.DB, embedder *Embedder) *Retriever {
+// NewRetriever crea un Retriever integrando el cliente de embeddings y Qdrant.
+func NewRetriever(db *sql.DB, embedderClient *EmbedderClient) *Retriever {
+	qdrantClient := NewQdrantClient("http://localhost:6333")
 	return &Retriever{
-		db:       db,
-		embedder: embedder,
+		db:             db,
+		embedderClient: embedderClient,
+		qdrantClient:   qdrantClient,
 	}
 }
 
-// Warmup carga los fragmentos desde SQLite a memoria para que las búsquedas tomen < 1 milisegundo.
+// Warmup asegura que la colección en Qdrant esté creada e inicializada.
 func (r *Retriever) Warmup() error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-
-	chunks, err := GetAllChunks(r.db)
-	if err != nil {
-		return fmt.Errorf("error al precargar chunks en memoria: %w", err)
+	if err := r.qdrantClient.EnsureCollection(CollectionKnowledgeBase, 384); err != nil {
+		log.Printf("[Retriever] Advertencia al verificar colección Qdrant: %v", err)
 	}
-	r.cache = chunks
 	return nil
 }
 
-// Retrieve busca los topK fragmentos más relevantes para una consulta dada.
+// Retrieve ejecuta el Pipeline en 2 Fases:
+// Fase 1: Búsqueda vectorial densa en Qdrant para obtener top-10 candidatos.
+// Fase 2: Re-ranking cruzado con Cross-Encoder para seleccionar los top-K más relevantes.
 func (r *Retriever) Retrieve(query string, topK int) ([]models.ChunkMatch, error) {
 	if topK <= 0 {
 		topK = 2
 	}
 
-	// 1. Vectorizar la consulta
-	queryVec, err := r.embedder.Embed(query)
+	// 1. Vectorizar la consulta del usuario (Bi-Encoder Modelo 1)
+	queryVec, err := r.embedderClient.Embed(query)
 	if err != nil {
-		return nil, fmt.Errorf("error al vectorizar consulta: %w", err)
+		return nil, fmt.Errorf("error al obtener embedding de la consulta: %w", err)
 	}
 
-	// 2. Obtener fragmentos (de memoria si está disponible, o de SQLite)
-	r.mu.RLock()
-	chunks := r.cache
-	r.mu.RUnlock()
+	// 2. FASE 1: Búsqueda vectorial inicial en Qdrant (top-10 candidatos)
+	candidatesLimit := topK * 3
+	if candidatesLimit < 10 {
+		candidatesLimit = 10
+	}
 
-	if len(chunks) == 0 {
-		var err error
-		chunks, err = GetAllChunks(r.db)
-		if err != nil {
-			return nil, fmt.Errorf("error al obtener chunks para recuperación: %w", err)
+	matches, err := r.qdrantClient.Search(CollectionKnowledgeBase, queryVec, candidatesLimit)
+	if err != nil || len(matches) == 0 {
+		// Fallback: recuperar de base de datos SQLite si Qdrant no tiene datos
+		return r.fallbackRetrieveFromDB(queryVec, topK)
+	}
+
+	// 3. FASE 2: Re-ranking con Cross-Encoder (Modelo 2)
+	candidateDocs := make([]string, len(matches))
+	for i, m := range matches {
+		if content, ok := m.Payload["content"].(string); ok {
+			candidateDocs[i] = content
 		}
 	}
 
-	if len(chunks) == 0 {
+	reranked, err := r.embedderClient.Rerank(query, candidateDocs, topK)
+	if err != nil || len(reranked) == 0 {
+		// Si falla el re-ranking, usar los mejores de la Fase 1
+		limit := topK
+		if limit > len(matches) {
+			limit = len(matches)
+		}
+		results := make([]models.ChunkMatch, limit)
+		for i := 0; i < limit; i++ {
+			docName, _ := matches[i].Payload["doc_name"].(string)
+			content, _ := matches[i].Payload["content"].(string)
+			results[i] = models.ChunkMatch{
+				DocName: docName,
+				Content: content,
+				Score:   matches[i].Score,
+			}
+		}
+		return results, nil
+	}
+
+	// 4. Mapear resultados re-rankeados a models.ChunkMatch
+	finalResults := make([]models.ChunkMatch, len(reranked))
+	for i, res := range reranked {
+		originalMatch := matches[res.Index]
+		docName, _ := originalMatch.Payload["doc_name"].(string)
+		finalResults[i] = models.ChunkMatch{
+			DocName: docName,
+			Content: res.Document,
+			Score:   res.RelevanceScore,
+		}
+	}
+
+	return finalResults, nil
+}
+
+func (r *Retriever) fallbackRetrieveFromDB(queryVec []float32, topK int) ([]models.ChunkMatch, error) {
+	if r.db == nil {
+		return nil, nil
+	}
+	chunks, err := GetAllChunks(r.db)
+	if err != nil || len(chunks) == 0 {
 		return nil, nil
 	}
 
-	// 3. Calcular similitud coseno con cada fragmento
-	type scoredChunk struct {
+	type scored struct {
 		chunk models.KnowledgeChunk
 		score float32
 	}
+	var list []scored
+	for _, c := range chunks {
+		list = append(list, scored{chunk: c, score: CosineSimilarity(queryVec, c.Embedding)})
+	}
 
-	scored := make([]scoredChunk, len(chunks))
-	for i, chunk := range chunks {
-		similarity := CosineSimilarity(queryVec, chunk.Embedding)
-		scored[i] = scoredChunk{
-			chunk: chunk,
-			score: similarity,
+	for i := 0; i < len(list)-1; i++ {
+		for j := i + 1; j < len(list); j++ {
+			if list[j].score > list[i].score {
+				list[i], list[j] = list[j], list[i]
+			}
 		}
 	}
 
-	// 4. Ordenar de mayor a menor similitud
-	sort.Slice(scored, func(i, j int) bool {
-		return scored[i].score > scored[j].score
-	})
-
-	// 5. Retornar los topK mejores resultados
 	limit := topK
-	if limit > len(scored) {
-		limit = len(scored)
+	if limit > len(list) {
+		limit = len(list)
 	}
 
 	results := make([]models.ChunkMatch, limit)
 	for i := 0; i < limit; i++ {
 		results[i] = models.ChunkMatch{
-			DocName: scored[i].chunk.DocName,
-			Content: scored[i].chunk.Content,
-			Score:   scored[i].score,
+			DocName: list[i].chunk.DocName,
+			Content: list[i].chunk.Content,
+			Score:   list[i].score,
 		}
 	}
-
 	return results, nil
 }

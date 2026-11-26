@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"capsule-corp-training/database"
@@ -14,17 +15,17 @@ import (
 )
 
 func setupTestService(t *testing.T, aiURL string) (*WorkoutService, func()) {
-	tempDB := "test_service.db"
+	tempDB := filepath.Join(t.TempDir(), "test_service.db")
 	db, err := database.InitDB(tempDB)
 	if err != nil {
 		t.Fatalf("Error al inicializar base de datos de test: %v", err)
 	}
 
-	embedder := rag.NewEmbedder("")
+	embedderClient := rag.NewEmbedderClient("")
 	// Ingestar base de conocimiento para pruebas RAG
-	_, _ = rag.IngestKnowledgeBase(db, "../knowledge_base", embedder)
+	_, _ = rag.IngestKnowledgeBase(db, "../knowledge_base", embedderClient)
 
-	retriever := rag.NewRetriever(db, embedder)
+	retriever := rag.NewRetriever(db, embedderClient)
 	_ = retriever.Warmup()
 
 	repo := repository.NewWorkoutRepository(db)

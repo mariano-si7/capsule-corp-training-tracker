@@ -1286,3 +1286,49 @@ onMounted(async () => {
   font-size: 0.85rem !important;
 }
 </style>
+
+<style>
+/* Reglas Globales de Alto Contraste para Inputs y Selects en Dark Theme */
+html, body {
+  color-scheme: dark !important;
+  background-color: #121212 !important;
+}
+
+.v-field__input,
+.v-field input,
+.v-field textarea,
+.v-select__selection,
+.v-select__selection-text,
+input.v-field__input,
+.v-input input,
+.v-text-field input {
+  color: #FFFFFF !important;
+  -webkit-text-fill-color: #FFFFFF !important;
+  font-family: 'Rajdhani', sans-serif !important;
+  font-weight: 700 !important;
+  opacity: 1 !important;
+}
+
+.v-field-label,
+.v-label {
+  color: #CFD8DC !important;
+  -webkit-text-fill-color: #CFD8DC !important;
+  font-family: 'Rajdhani', sans-serif !important;
+  font-weight: 600 !important;
+  opacity: 0.95 !important;
+}
+
+.v-field--focused .v-field-label,
+.v-field--focused .v-label {
+  color: #FF6F00 !important;
+  -webkit-text-fill-color: #FF6F00 !important;
+}
+
+.v-field__outline {
+  color: rgba(255, 255, 255, 0.28) !important;
+}
+
+.v-field--focused .v-field__outline {
+  color: #FF6F00 !important;
+}
+</style>

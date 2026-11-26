@@ -12,6 +12,10 @@ ai/
 *.db-journal
 *.db-wal
 *.db-shm
+*.fdb
+
+# Docker volumes and persistent storages
+volumes/
 
 # Go build cache and test artifacts
 *.test

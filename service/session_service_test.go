@@ -23,9 +23,9 @@ func TestSessionService(t *testing.T) {
 
 	sessionRepo := repository.NewSessionRepository(db)
 	workoutRepo := repository.NewWorkoutRepository(db)
-	embedder := rag.NewEmbedder("")
-	_, _ = rag.IngestKnowledgeBase(db, "../knowledge_base", embedder)
-	retriever := rag.NewRetriever(db, embedder)
+	embedderClient := rag.NewEmbedderClient("")
+	_, _ = rag.IngestKnowledgeBase(db, "../knowledge_base", embedderClient)
+	retriever := rag.NewRetriever(db, embedderClient)
 	_ = retriever.Warmup()
 
 	svc := NewSessionService(sessionRepo, workoutRepo, retriever, "http://127.0.0.1:54321/v1/chat/completions")

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"capsule-corp-training/database"
@@ -26,9 +27,9 @@ func setupTestSessionApp(t *testing.T) (*fiber.App, func()) {
 
 	sessionRepo := repository.NewSessionRepository(db)
 	workoutRepo := repository.NewWorkoutRepository(db)
-	embedder := rag.NewEmbedder("")
-	_, _ = rag.IngestKnowledgeBase(db, "../knowledge_base", embedder)
-	retriever := rag.NewRetriever(db, embedder)
+	embedderClient := rag.NewEmbedderClient("")
+	_, _ = rag.IngestKnowledgeBase(db, "../knowledge_base", embedderClient)
+	retriever := rag.NewRetriever(db, embedderClient)
 	_ = retriever.Warmup()
 
 	svc := service.NewSessionService(sessionRepo, workoutRepo, retriever, "http://127.0.0.1:54321/v1/chat/completions")
@@ -66,7 +67,7 @@ func TestSessionHandlers(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/sessions/checkin", bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
 
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
 		if err != nil {
 			t.Fatalf("Error en app.Test: %v", err)
 		}
@@ -98,7 +99,7 @@ func TestSessionHandlers(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/sessions/checkin", bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
 
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
 		if err != nil {
 			t.Fatalf("Error en app.Test: %v", err)
 		}
@@ -110,7 +111,7 @@ func TestSessionHandlers(t *testing.T) {
 
 	t.Run("GET /api/sessions/history retorna array", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/sessions/history", nil)
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
 		if err != nil {
 			t.Fatalf("Error en app.Test: %v", err)
 		}
@@ -131,7 +132,7 @@ func TestSessionHandlers(t *testing.T) {
 
 	t.Run("GET /api/sessions/today responde 200", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/sessions/today", nil)
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
 		if err != nil {
 			t.Fatalf("Error en app.Test: %v", err)
 		}

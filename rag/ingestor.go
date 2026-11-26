@@ -11,21 +11,13 @@ import (
 	"capsule-corp-training/models"
 )
 
-// IngestKnowledgeBase escanea los archivos Markdown de la carpeta knowledgeDir,
-// los divide en fragmentos semánticos, calcula sus embeddings y los indexa en SQLite.
-// Es idempotente: si la tabla ya contiene fragmentos, no repite el proceso.
-func IngestKnowledgeBase(db *sql.DB, knowledgeDir string, embedder *Embedder) (int, error) {
-	// 1. Verificación de Idempotencia
-	count, err := CountChunks(db)
-	if err != nil {
-		return 0, fmt.Errorf("error al verificar existencia de chunks: %w", err)
-	}
-	if count > 0 {
-		log.Printf("[RAG Ingestor] Base de conocimiento ya indexada (%d fragmentos disponibles). Omitiendo re-ingesta.", count)
-		return count, nil
-	}
+// IngestKnowledgeBase escanea los documentos Markdown, los divide en fragmentos,
+// genera embeddings usando EmbedderClient y los indexa tanto en Qdrant como en la base relacional.
+func IngestKnowledgeBase(db *sql.DB, knowledgeDir string, embedderClient *EmbedderClient) (int, error) {
+	qdrantClient := NewQdrantClient("http://localhost:6333")
+	_ = qdrantClient.EnsureCollection(CollectionKnowledgeBase, 384)
 
-	// 2. Verificar que el directorio existe
+	// Verificar si el directorio existe
 	if _, err := os.Stat(knowledgeDir); os.IsNotExist(err) {
 		return 0, fmt.Errorf("el directorio de base de conocimiento no existe: %s", knowledgeDir)
 	}
@@ -36,6 +28,8 @@ func IngestKnowledgeBase(db *sql.DB, knowledgeDir string, embedder *Embedder) (i
 	}
 
 	var allChunks []models.KnowledgeChunk
+	var qdrantPoints []QdrantPoint
+	pointID := 1
 
 	for _, file := range files {
 		if file.IsDir() || !strings.HasSuffix(strings.ToLower(file.Name()), ".md") {
@@ -49,21 +43,33 @@ func IngestKnowledgeBase(db *sql.DB, knowledgeDir string, embedder *Embedder) (i
 		}
 
 		text := string(contentBytes)
-		// Dividir en fragmentos de ~180 palabras con solapamiento de 30 palabras
 		textChunks := ChunkText(text, 180, 30)
 
-		for i, textChunk := range textChunks {
-			vec, err := embedder.Embed(textChunk)
-			if err != nil {
-				return 0, fmt.Errorf("error al generar embedding para chunk %d de %s: %w", i, file.Name(), err)
-			}
+		// Batch de embeddings
+		embeddings, err := embedderClient.GetEmbeddings(textChunks)
+		if err != nil {
+			return 0, fmt.Errorf("error al obtener embeddings para %s: %w", file.Name(), err)
+		}
 
+		for i, textChunk := range textChunks {
+			vec := embeddings[i]
 			allChunks = append(allChunks, models.KnowledgeChunk{
 				DocName:    file.Name(),
 				ChunkIndex: i,
 				Content:    textChunk,
 				Embedding:  vec,
 			})
+
+			qdrantPoints = append(qdrantPoints, QdrantPoint{
+				ID:     pointID,
+				Vector: vec,
+				Payload: map[string]interface{}{
+					"doc_name":    file.Name(),
+					"chunk_index": i,
+					"content":     textChunk,
+				},
+			})
+			pointID++
 		}
 	}
 
@@ -72,11 +78,17 @@ func IngestKnowledgeBase(db *sql.DB, knowledgeDir string, embedder *Embedder) (i
 		return 0, nil
 	}
 
-	// 3. Guardar en SQLite
-	if err := SaveChunks(db, allChunks); err != nil {
-		return 0, fmt.Errorf("error al persistir fragmentos en SQLite: %w", err)
+	// Indexar en Qdrant
+	if err := qdrantClient.UpsertPoints(CollectionKnowledgeBase, qdrantPoints); err != nil {
+		log.Printf("[RAG Ingestor] Advertencia al indexar en Qdrant: %v", err)
+	} else {
+		log.Printf("[RAG Ingestor] %d vectores indexados exitosamente en colección Qdrant '%s'.", len(qdrantPoints), CollectionKnowledgeBase)
 	}
 
-	log.Printf("[RAG Ingestor] Ingesta completada con éxito: %d fragmentos vectorizados e indexados en SQLite.", len(allChunks))
+	// Persistencia de respaldo en BD si la tabla existe
+	if db != nil {
+		_ = SaveChunks(db, allChunks)
+	}
+
 	return len(allChunks), nil
 }

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/cors"
@@ -101,13 +102,13 @@ func TestFullApplicationIntegration(t *testing.T) {
 	}
 	defer db.Close()
 
-	embedder := rag.NewEmbedder("http://127.0.0.1:54321/v1/embeddings")
-	_, err = rag.IngestKnowledgeBase(db, "./knowledge_base", embedder)
+	embedderClient := rag.NewEmbedderClient("")
+	_, err = rag.IngestKnowledgeBase(db, "./knowledge_base", embedderClient)
 	if err != nil {
 		t.Fatalf("Error al ingerir base de conocimiento: %v", err)
 	}
 
-	retriever := rag.NewRetriever(db, embedder)
+	retriever := rag.NewRetriever(db, embedderClient)
 	if err := retriever.Warmup(); err != nil {
 		t.Fatalf("Error en warmup del retriever: %v", err)
 	}
@@ -183,9 +184,12 @@ func TestFullApplicationIntegration(t *testing.T) {
 		body, _ := json.Marshal(payload)
 		req := httptest.NewRequest("POST", "/api/workouts", bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req)
-		if err != nil || resp.StatusCode != fiber.StatusCreated {
-			t.Fatalf("POST /api/workouts falló: status=%d, err=%v", resp.StatusCode, err)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
+		if err != nil {
+			t.Fatalf("POST /api/workouts falló con error: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusCreated {
+			t.Fatalf("POST /api/workouts falló: status=%d", resp.StatusCode)
 		}
 		var workout models.WorkoutResponse
 		if err := json.NewDecoder(resp.Body).Decode(&workout); err != nil {
@@ -202,9 +206,12 @@ func TestFullApplicationIntegration(t *testing.T) {
 	// 4. Probar GET /api/analytics/insights
 	{
 		req := httptest.NewRequest("GET", "/api/analytics/insights", nil)
-		resp, err := app.Test(req)
-		if err != nil || resp.StatusCode != fiber.StatusOK {
-			t.Fatalf("GET /api/analytics/insights falló: status=%d, err=%v", resp.StatusCode, err)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
+		if err != nil {
+			t.Fatalf("GET /api/analytics/insights falló con error: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("GET /api/analytics/insights falló: status=%d", resp.StatusCode)
 		}
 		var insights []models.AnalyticsInsight
 		if err := json.NewDecoder(resp.Body).Decode(&insights); err != nil {
@@ -226,9 +233,12 @@ func TestFullApplicationIntegration(t *testing.T) {
 		body, _ := json.Marshal(askPayload)
 		req := httptest.NewRequest("POST", "/api/rag/ask", bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req)
-		if err != nil || resp.StatusCode != fiber.StatusOK {
-			t.Fatalf("POST /api/rag/ask falló: status=%d, err=%v", resp.StatusCode, err)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
+		if err != nil {
+			t.Fatalf("POST /api/rag/ask falló con error: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("POST /api/rag/ask falló: status=%d", resp.StatusCode)
 		}
 		var ragResp models.AskRAGResponse
 		if err := json.NewDecoder(resp.Body).Decode(&ragResp); err != nil {
@@ -256,9 +266,12 @@ func TestFullApplicationIntegration(t *testing.T) {
 		body, _ := json.Marshal(checkinPayload)
 		req := httptest.NewRequest("POST", "/api/sessions/checkin", bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req)
-		if err != nil || resp.StatusCode != fiber.StatusCreated {
-			t.Fatalf("POST /api/sessions/checkin falló: status=%d, err=%v", resp.StatusCode, err)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
+		if err != nil {
+			t.Fatalf("POST /api/sessions/checkin falló con error: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusCreated {
+			t.Fatalf("POST /api/sessions/checkin falló: status=%d", resp.StatusCode)
 		}
 		var sessionResp models.DailySessionResponse
 		if err := json.NewDecoder(resp.Body).Decode(&sessionResp); err != nil {
