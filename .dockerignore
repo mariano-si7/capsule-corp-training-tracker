@@ -1,0 +1,11 @@
+.git
+.gitignore
+ai
+volumes
+frontend/node_modules
+frontend/dist
+capsule_app
+capsule_app.exe
+capsule_tracker.db
+capsule_tracker.db-*
+*.log

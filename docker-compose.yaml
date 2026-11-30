@@ -39,7 +39,7 @@ services:
     build:
       context: ./services/embedder
       dockerfile: Dockerfile
-    image: capsule-rag-embedder:latest
+    image: capsule-rag-embedder:1.0.0
     container_name: capsule-rag-embedder
     ports:
       - "8000:8000"
@@ -57,7 +57,62 @@ services:
       retries: 5
       start_period: 15s
 
+  redis:
+    image: redis:7.2.7-alpine
+    container_name: capsule-redis
+    ports:
+      - "6379:6379"
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - ./volumes/redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: capsule-corp-app:1.0.0
+    container_name: capsule-app
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+    depends_on:
+      firebird:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      rag-embedder:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      - TZ=America/Mexico_City
+      - FIREBIRD_DSN=sysdba:MasterKey@firebird:3050/capsule_db?charset=UTF8
+      - QDRANT_URL=http://qdrant:6333
+      - FASTEMBED_URL=http://rag-embedder:8000
+      - REDIS_URL=redis:6379
+      - KNOWLEDGE_BASE_DIR=/app/knowledge_base
+      - LLAMA_API_URL=http://host.docker.internal:8080/v1/chat/completions
+      - CAPSULE_AUTH_SECRET=${CAPSULE_AUTH_SECRET:-capsule-corp-gravity-chamber-100g-local-secret}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./knowledge_base:/app/knowledge_base:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/ >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   llamacpp:
+    profiles: ["gpu-llm"]
     container_name: capsule-llamacpp
     image: ghcr.io/ggml-org/llama.cpp:server-cuda13
     ports:
