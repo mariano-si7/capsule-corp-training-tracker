@@ -19,12 +19,17 @@ type Retriever struct {
 
 // NewRetriever crea un Retriever integrando el cliente de embeddings y Qdrant.
 func NewRetriever(db *sql.DB, embedderClient *EmbedderClient) *Retriever {
-	qdrantClient := NewQdrantClient("http://localhost:6333")
+	qdrantClient := NewQdrantClient("")
 	return &Retriever{
 		db:             db,
 		embedderClient: embedderClient,
 		qdrantClient:   qdrantClient,
 	}
+}
+
+// Reindex ejecuta una re-indexación completa de la base de conocimiento usando los clientes actuales.
+func (r *Retriever) Reindex(knowledgeDir string) (*models.ReindexResponse, error) {
+	return ReindexKnowledgeBase(r.db, knowledgeDir, r.embedderClient)
 }
 
 // Warmup asegura que la colección en Qdrant esté creada e inicializada.
@@ -79,11 +84,15 @@ func (r *Retriever) Retrieve(query string, topK int) ([]models.ChunkMatch, error
 		results := make([]models.ChunkMatch, limit)
 		for i := 0; i < limit; i++ {
 			docName, _ := matches[i].Payload["doc_name"].(string)
+			secTitle, _ := matches[i].Payload["section_title"].(string)
+			cat, _ := matches[i].Payload["category"].(string)
 			content, _ := matches[i].Payload["content"].(string)
 			results[i] = models.ChunkMatch{
-				DocName: docName,
-				Content: content,
-				Score:   matches[i].Score,
+				DocName:      docName,
+				SectionTitle: secTitle,
+				Category:     cat,
+				Content:      content,
+				Score:        matches[i].Score,
 			}
 		}
 		return results, nil
@@ -94,10 +103,14 @@ func (r *Retriever) Retrieve(query string, topK int) ([]models.ChunkMatch, error
 	for i, res := range reranked {
 		originalMatch := matches[res.Index]
 		docName, _ := originalMatch.Payload["doc_name"].(string)
+		secTitle, _ := originalMatch.Payload["section_title"].(string)
+		cat, _ := originalMatch.Payload["category"].(string)
 		finalResults[i] = models.ChunkMatch{
-			DocName: docName,
-			Content: res.Document,
-			Score:   res.RelevanceScore,
+			DocName:      docName,
+			SectionTitle: secTitle,
+			Category:     cat,
+			Content:      res.Document,
+			Score:        res.RelevanceScore,
 		}
 	}
 

@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"os"
+	"strings"
 	"sync"
 	"time"
 )
@@ -33,15 +36,24 @@ type QdrantClient struct {
 	memStore   map[string][]QdrantPoint // Fallback en memoria si Qdrant está offline
 }
 
-// NewQdrantClient crea un nuevo cliente para Qdrant.
+// NewQdrantClient crea un nuevo cliente para Qdrant con dial timeout corto para fallback rápido.
 func NewQdrantClient(baseURL string) *QdrantClient {
 	if baseURL == "" {
-		baseURL = "http://localhost:6333"
+		baseURL = os.Getenv("QDRANT_URL")
+		if baseURL == "" {
+			baseURL = "http://localhost:6333"
+		}
+	}
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout: 1500 * time.Millisecond,
+		}).DialContext,
 	}
 	return &QdrantClient{
 		baseURL: baseURL,
 		httpClient: &http.Client{
-			Timeout: 5 * time.Second,
+			Timeout:   12 * time.Second,
+			Transport: transport,
 		},
 		memStore: make(map[string][]QdrantPoint),
 	}
@@ -57,8 +69,9 @@ func (q *QdrantClient) EnsureCollection(collectionName string, vectorSize int) e
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, checkURL, nil)
 	resp, err := q.httpClient.Do(req)
 	if err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
+		statusCode := resp.StatusCode
+		resp.Body.Close()
+		if statusCode == http.StatusOK {
 			return nil
 		}
 	}
@@ -91,9 +104,157 @@ func (q *QdrantClient) EnsureCollection(collectionName string, vectorSize int) e
 	return nil
 }
 
+// DeleteCollection elimina una colección completa en Qdrant (útil para re-indexación limpia).
+func (q *QdrantClient) DeleteCollection(collectionName string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	delURL := fmt.Sprintf("%s/collections/%s", q.baseURL, collectionName)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodDelete, delURL, nil)
+	resp, err := q.httpClient.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
+
+	q.mu.Lock()
+	delete(q.memStore, collectionName)
+	q.mu.Unlock()
+
+	return nil
+}
+
+// RecreateCollection elimina y vuelve a crear una colección en Qdrant con las dimensiones indicadas.
+func (q *QdrantClient) RecreateCollection(collectionName string, vectorSize int) error {
+	_ = q.DeleteCollection(collectionName)
+	return q.EnsureCollection(collectionName, vectorSize)
+}
+
+// EnsureCollectionStrict verifica o crea la colección en Qdrant propagando errores HTTP o de conexión.
+func (q *QdrantClient) EnsureCollectionStrict(collectionName string, vectorSize int) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	checkURL := fmt.Sprintf("%s/collections/%s", q.baseURL, collectionName)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, checkURL, nil)
+	if err != nil {
+		return fmt.Errorf("error al construir petición GET a Qdrant: %w", err)
+	}
+	resp, err := q.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("error de conexión con Qdrant al verificar colección %s: %w", collectionName, err)
+	}
+	checkBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	statusCode := resp.StatusCode
+	resp.Body.Close()
+
+	if statusCode == http.StatusOK {
+		return nil
+	}
+	if statusCode != http.StatusNotFound {
+		return fmt.Errorf("Qdrant devolvió HTTP %d al verificar colección %s: %s", statusCode, collectionName, strings.TrimSpace(string(checkBody)))
+	}
+
+	createPayload := map[string]interface{}{
+		"vectors": map[string]interface{}{
+			"size":     vectorSize,
+			"distance": "Cosine",
+		},
+	}
+	body, err := json.Marshal(createPayload)
+	if err != nil {
+		return fmt.Errorf("error al serializar configuración de colección Qdrant: %w", err)
+	}
+	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, checkURL, bytes.NewBuffer(body))
+	if err != nil {
+		return fmt.Errorf("error al construir petición PUT a Qdrant: %w", err)
+	}
+	putReq.Header.Set("Content-Type", "application/json")
+	putResp, err := q.httpClient.Do(putReq)
+	if err != nil {
+		return fmt.Errorf("error de conexión con Qdrant al crear colección %s: %w", collectionName, err)
+	}
+	putBody, _ := io.ReadAll(io.LimitReader(putResp.Body, 512))
+	putStatus := putResp.StatusCode
+	putResp.Body.Close()
+
+	if putStatus < 200 || putStatus >= 300 {
+		return fmt.Errorf("Qdrant devolvió HTTP %d al crear colección %s: %s", putStatus, collectionName, strings.TrimSpace(string(putBody)))
+	}
+	return nil
+}
+
+// DeleteCollectionStrict elimina una colección en Qdrant propagando errores HTTP o de conexión.
+func (q *QdrantClient) DeleteCollectionStrict(collectionName string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	delURL := fmt.Sprintf("%s/collections/%s", q.baseURL, collectionName)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, delURL, nil)
+	if err != nil {
+		return fmt.Errorf("error al construir petición DELETE a Qdrant: %w", err)
+	}
+	resp, err := q.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("error de conexión con Qdrant al eliminar colección %s: %w", collectionName, err)
+	}
+	delBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	statusCode := resp.StatusCode
+	resp.Body.Close()
+
+	if statusCode != http.StatusNotFound && (statusCode < 200 || statusCode >= 300) {
+		return fmt.Errorf("Qdrant devolvió HTTP %d al eliminar colección %s: %s", statusCode, collectionName, strings.TrimSpace(string(delBody)))
+	}
+
+	q.mu.Lock()
+	delete(q.memStore, collectionName)
+	q.mu.Unlock()
+	return nil
+}
+
+// RecreateCollectionStrict elimina y vuelve a crear una colección en Qdrant sin ocultar errores.
+func (q *QdrantClient) RecreateCollectionStrict(collectionName string, vectorSize int) error {
+	if err := q.DeleteCollectionStrict(collectionName); err != nil {
+		return err
+	}
+	return q.EnsureCollectionStrict(collectionName, vectorSize)
+}
+
+// UpsertPointsStrict inserta o actualiza puntos vectoriales en Qdrant propagando errores HTTP o de conexión.
+func (q *QdrantClient) UpsertPointsStrict(collectionName string, points []QdrantPoint) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	url := fmt.Sprintf("%s/collections/%s/points", q.baseURL, collectionName)
+	payload := map[string]interface{}{
+		"points": points,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("error al serializar puntos para Qdrant: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, url, bytes.NewBuffer(body))
+	if err != nil {
+		return fmt.Errorf("error al construir petición PUT de puntos a Qdrant: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := q.httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("error de conexión con Qdrant al indexar puntos en %s: %w", collectionName, err)
+	}
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	statusCode := resp.StatusCode
+	resp.Body.Close()
+
+	if statusCode < 200 || statusCode >= 300 {
+		return fmt.Errorf("Qdrant devolvió HTTP %d al indexar puntos en %s: %s", statusCode, collectionName, strings.TrimSpace(string(respBody)))
+	}
+	return nil
+}
+
 // UpsertPoints inserta o actualiza puntos vectoriales en la colección de Qdrant.
 func (q *QdrantClient) UpsertPoints(collectionName string, points []QdrantPoint) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	url := fmt.Sprintf("%s/collections/%s/points", q.baseURL, collectionName)
@@ -106,8 +267,9 @@ func (q *QdrantClient) UpsertPoints(collectionName string, points []QdrantPoint)
 
 	resp, err := q.httpClient.Do(req)
 	if err == nil {
-		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
+		statusCode := resp.StatusCode
+		resp.Body.Close()
+		if statusCode == http.StatusOK {
 			return nil
 		}
 	}

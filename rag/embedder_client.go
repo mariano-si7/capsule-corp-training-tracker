@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"time"
 )
@@ -25,14 +26,22 @@ type EmbedderClient struct {
 }
 
 // NewEmbedderClient crea una nueva instancia del cliente de embeddings.
+// Usa Dialer con timeout corto (1.5s) para fallback inmediato si Docker no está arriba,
+// pero permite hasta 20s por inferencia en lote cuando el microservicio responde.
 func NewEmbedderClient(baseURL string) *EmbedderClient {
 	if baseURL == "" {
 		baseURL = "http://localhost:8000"
 	}
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout: 1500 * time.Millisecond,
+		}).DialContext,
+	}
 	return &EmbedderClient{
 		baseURL: baseURL,
 		httpClient: &http.Client{
-			Timeout: 6 * time.Second,
+			Timeout:   20 * time.Second,
+			Transport: transport,
 		},
 		fallback: NewEmbedder(""),
 	}
@@ -44,7 +53,7 @@ func (c *EmbedderClient) GetEmbeddings(texts []string) ([][]float32, error) {
 		return [][]float32{}, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 18*time.Second)
 	defer cancel()
 
 	payload := map[string]interface{}{
@@ -55,13 +64,15 @@ func (c *EmbedderClient) GetEmbeddings(texts []string) ([][]float32, error) {
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(req)
-	if err == nil && resp.StatusCode == http.StatusOK {
+	if err == nil {
 		defer resp.Body.Close()
-		var res struct {
-			Embeddings [][]float32 `json:"embeddings"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&res); err == nil && len(res.Embeddings) == len(texts) {
-			return res.Embeddings, nil
+		if resp.StatusCode == http.StatusOK {
+			var res struct {
+				Embeddings [][]float32 `json:"embeddings"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&res); err == nil && len(res.Embeddings) == len(texts) {
+				return res.Embeddings, nil
+			}
 		}
 	}
 
@@ -96,7 +107,7 @@ func (c *EmbedderClient) Rerank(query string, documents []string, topN int) ([]R
 		return []RerankResultItem{}, nil
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
 	payload := map[string]interface{}{
@@ -109,13 +120,15 @@ func (c *EmbedderClient) Rerank(query string, documents []string, topN int) ([]R
 	req.Header.Set("Content-Type", "application/json")
 
 	resp, err := c.httpClient.Do(req)
-	if err == nil && resp.StatusCode == http.StatusOK {
+	if err == nil {
 		defer resp.Body.Close()
-		var res struct {
-			Results []RerankResultItem `json:"results"`
-		}
-		if err := json.NewDecoder(resp.Body).Decode(&res); err == nil && len(res.Results) > 0 {
-			return res.Results, nil
+		if resp.StatusCode == http.StatusOK {
+			var res struct {
+				Results []RerankResultItem `json:"results"`
+			}
+			if err := json.NewDecoder(resp.Body).Decode(&res); err == nil && len(res.Results) > 0 {
+				return res.Results, nil
+			}
 		}
 	}
 

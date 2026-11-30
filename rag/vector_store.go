@@ -8,7 +8,7 @@ import (
 	"capsule-corp-training/models"
 )
 
-// SaveChunks guarda una lista de fragmentos con sus embeddings en SQLite dentro de una transacción.
+// SaveChunks reemplaza y guarda los fragmentos con sus embeddings en la base relacional dentro de una transacción.
 func SaveChunks(db *sql.DB, chunks []models.KnowledgeChunk) error {
 	if len(chunks) == 0 {
 		return nil
@@ -19,6 +19,11 @@ func SaveChunks(db *sql.DB, chunks []models.KnowledgeChunk) error {
 		return fmt.Errorf("error al iniciar transacción para guardar chunks: %w", err)
 	}
 	defer tx.Rollback()
+
+	// Limpiar fragmentos anteriores para garantizar idempotencia en re-ingesta
+	if _, err := tx.Exec("DELETE FROM knowledge_chunks"); err != nil {
+		return fmt.Errorf("error al limpiar knowledge_chunks previos: %w", err)
+	}
 
 	query := `
 		INSERT INTO knowledge_chunks (doc_name, chunk_index, content, embedding)
@@ -44,7 +49,7 @@ func SaveChunks(db *sql.DB, chunks []models.KnowledgeChunk) error {
 	return tx.Commit()
 }
 
-// GetAllChunks lee todos los fragmentos indexados en SQLite y deserializa sus vectores.
+// GetAllChunks lee todos los fragmentos indexados en la base de datos relacional (Firebird 5 / SQLite) y deserializa sus vectores.
 func GetAllChunks(db *sql.DB) ([]models.KnowledgeChunk, error) {
 	query := `SELECT id, doc_name, chunk_index, content, embedding, created_at FROM knowledge_chunks ORDER BY id ASC`
 	rows, err := db.Query(query)
