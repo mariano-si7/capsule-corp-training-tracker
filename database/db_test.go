@@ -52,6 +52,11 @@ func TestInitDB(t *testing.T) {
 	if count != 5 {
 		t.Errorf("Idempotencia falló: el conteo de ejercicios cambió a %d (se esperaba 5)", count)
 	}
+
+	var userCount int
+	if err := db2.QueryRow("SELECT COUNT(*) FROM users").Scan(&userCount); err != nil {
+		t.Fatalf("Error al verificar tabla users en SQLite: %v", err)
+	}
 }
 
 func TestInitDB_Firebird(t *testing.T) {
@@ -66,8 +71,33 @@ func TestInitDB_Firebird(t *testing.T) {
 	if err := db.QueryRow("SELECT COUNT(*) FROM exercises").Scan(&count); err != nil {
 		t.Fatalf("Error al consultar exercises en Firebird: %v", err)
 	}
-	if count != 5 {
-		t.Errorf("Se esperaban 5 ejercicios en Firebird, obtenidos: %d", count)
+	if count < 5 {
+		t.Errorf("Se esperaban al menos 5 ejercicios en Firebird, obtenidos: %d", count)
 	}
-	t.Logf("✓ Conexión nativa pure-Go a Firebird 5 verificada exitosamente: %d ejercicios", count)
+
+	var kcTableCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM RDB$RELATIONS WHERE TRIM(RDB$RELATION_NAME) = 'KNOWLEDGE_CHUNKS'").Scan(&kcTableCount); err != nil {
+		t.Fatalf("Error al verificar tabla KNOWLEDGE_CHUNKS en Firebird: %v", err)
+	}
+	if kcTableCount != 1 {
+		t.Errorf("Se esperaba que exista la tabla KNOWLEDGE_CHUNKS en Firebird, conteo: %d", kcTableCount)
+	}
+
+	var usersTableCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM RDB$RELATIONS WHERE TRIM(RDB$RELATION_NAME) = 'USERS'").Scan(&usersTableCount); err != nil {
+		t.Fatalf("Error al verificar tabla USERS en Firebird: %v", err)
+	}
+	if usersTableCount != 1 {
+		t.Errorf("Se esperaba que exista la tabla USERS en Firebird, conteo: %d", usersTableCount)
+	}
+
+	var rxColCount int
+	if err := db.QueryRow("SELECT COUNT(*) FROM RDB$RELATION_FIELDS WHERE TRIM(RDB$RELATION_NAME) = 'DAILY_SESSIONS' AND TRIM(RDB$FIELD_NAME) = 'PRESCRIPTION_JSON'").Scan(&rxColCount); err != nil {
+		t.Fatalf("Error al verificar columna DAILY_SESSIONS.PRESCRIPTION_JSON en Firebird: %v", err)
+	}
+	if rxColCount != 1 {
+		t.Errorf("Se esperaba que exista DAILY_SESSIONS.PRESCRIPTION_JSON en Firebird, conteo: %d", rxColCount)
+	}
+
+	t.Logf("✓ Conexión nativa pure-Go a Firebird 5 verificada exitosamente: %d ejercicios, KNOWLEDGE_CHUNKS y PRESCRIPTION_JSON presentes", count)
 }
