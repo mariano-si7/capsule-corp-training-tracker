@@ -9,6 +9,8 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -17,45 +19,140 @@ import (
 	"capsule-corp-training/repository"
 )
 
-// WorkoutService encapsula la lógica de negocio, motor analítico, RAG y llamadas a llama.cpp.
+// WorkoutService encapsula la lógica de negocio, motor analítico unificado, RAG y llamadas a llama.cpp.
 type WorkoutService struct {
-	repo       *repository.WorkoutRepository
-	retriever  *rag.Retriever
-	aiEndpoint string
-	httpClient *http.Client
+	repo         *repository.WorkoutRepository
+	sessionRepo  *repository.SessionRepository
+	retriever    *rag.Retriever
+	aiEndpoint   string
+	knowledgeDir string
+	httpClient   *http.Client
 }
 
 // NewWorkoutService crea una nueva instancia del servicio inyectando el repositorio y el retriever RAG.
 func NewWorkoutService(repo *repository.WorkoutRepository, retriever *rag.Retriever, aiEndpoint string) *WorkoutService {
 	if aiEndpoint == "" {
-		aiEndpoint = "http://127.0.0.1:8080/v1/chat/completions"
+		aiEndpoint = "http://127.0.0.1:9090/v1/chat/completions"
 	}
 	return &WorkoutService{
 		repo:       repo,
 		retriever:  retriever,
 		aiEndpoint: aiEndpoint,
-		httpClient: &http.Client{
-			Timeout: 6 * time.Second,
-		},
+		httpClient: newLlamaHTTPClient(),
 	}
 }
 
-// GetAllExercises delega la obtención de los 5 ejercicios al repositorio.
+// SetSessionRepository inyecta el repositorio de sesiones diarias para unificar analítica y memoria IA.
+func (s *WorkoutService) SetSessionRepository(sessionRepo *repository.SessionRepository) {
+	s.sessionRepo = sessionRepo
+}
+
+// SetKnowledgeDir permite fijar explícitamente el directorio de base de conocimiento para re-indexado.
+func (s *WorkoutService) SetKnowledgeDir(dir string) {
+	s.knowledgeDir = strings.TrimSpace(dir)
+}
+
+func (s *WorkoutService) resolveKnowledgeDir(requested string) string {
+	if reqDir := strings.TrimSpace(requested); reqDir != "" {
+		return reqDir
+	}
+	if cfgDir := strings.TrimSpace(s.knowledgeDir); cfgDir != "" {
+		return cfgDir
+	}
+	if envDir := strings.TrimSpace(os.Getenv("KNOWLEDGE_BASE_DIR")); envDir != "" {
+		return envDir
+	}
+	for _, c := range []string{"./knowledge_base", "../knowledge_base"} {
+		if info, err := os.Stat(c); err == nil && info.IsDir() {
+			return c
+		}
+	}
+	return "./knowledge_base"
+}
+
+// ReindexKnowledgeBase limpia, re-chunka y vectoriza todos los documentos Markdown de la biblioteca.
+func (s *WorkoutService) ReindexKnowledgeBase(knowledgeDir string) (*models.ReindexResponse, error) {
+	if s.retriever == nil {
+		return nil, fmt.Errorf("retriever RAG no inicializado")
+	}
+	dir := s.resolveKnowledgeDir(knowledgeDir)
+	start := time.Now()
+	resp, err := s.retriever.Reindex(dir)
+	if err != nil {
+		return nil, err
+	}
+	elapsed := time.Since(start)
+	if resp.DurationMs == 0 {
+		resp.DurationMs = elapsed.Milliseconds()
+	}
+	if strings.TrimSpace(resp.IngestionDuration) == "" {
+		resp.IngestionDuration = fmt.Sprintf("%.2fs", elapsed.Seconds())
+	}
+	return resp, nil
+}
+
+// GetAllExercises delega la obtención de los ejercicios al repositorio.
 func (s *WorkoutService) GetAllExercises() ([]models.Exercise, error) {
 	return s.repo.GetAllExercises()
 }
 
-// GetRecentWorkouts delega la obtención del historial reciente al repositorio.
+// AddOrDiscoverExercise investiga en la web (Wikipedia/DuckDuckGo) y clasifica biomecánicamente
+// el nuevo ejercicio, determinando su grupo muscular y registrándolo en la base de datos.
+func (s *WorkoutService) AddOrDiscoverExercise(ctx context.Context, name string) (*models.Exercise, error) {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("el nombre del ejercicio es obligatorio")
+	}
+
+	// 1. Si ya existe en la base de datos, lo retornamos inmediatamente
+	existing, err := s.repo.GetExerciseByName(name)
+	if err == nil && existing != nil {
+		return existing, nil
+	}
+
+	// 2. Investigar en la web y clasificar biomecánicamente
+	investigator := NewExerciseResearchInvestigator(s.aiEndpoint, s.httpClient)
+	researchResult, err := investigator.ResearchExercise(ctx, name)
+	if err != nil {
+		return nil, fmt.Errorf("error al investigar ejercicio: %w", err)
+	}
+
+	// 3. Persistir en la base de datos
+	savedEx, err := s.repo.SaveExercise(researchResult.Name, researchResult.MuscleGroup)
+	if err != nil {
+		return nil, fmt.Errorf("error al guardar nuevo ejercicio: %w", err)
+	}
+
+	return savedEx, nil
+}
+
+// GetRecentWorkouts delega la obtención del historial reciente al repositorio (por defecto usuario Mariano ID 3).
 func (s *WorkoutService) GetRecentWorkouts(limit int) ([]models.WorkoutResponse, error) {
+	return s.GetRecentWorkoutsForUser(3, limit)
+}
+
+// GetRecentWorkoutsForUser delega la obtención del historial reciente al repositorio para un usuario específico.
+func (s *WorkoutService) GetRecentWorkoutsForUser(userID int, limit int) ([]models.WorkoutResponse, error) {
+	if userID <= 0 {
+		userID = 3
+	}
 	if limit <= 0 {
 		limit = 10
 	}
-	return s.repo.GetRecentWorkouts(limit)
+	return s.repo.GetRecentWorkoutsForUser(userID, limit)
 }
 
 // RegisterWorkout valida la sesión, calcula sobrecarga progresiva, consulta la base de conocimiento
-// con RAG, genera el feedback fundamentado con la IA y persiste el entrenamiento.
+// con RAG, genera el feedback fundamentado con la IA y persiste el entrenamiento (retrocompatibilidad usuario Mariano ID 3).
 func (s *WorkoutService) RegisterWorkout(req models.CreateWorkoutRequest) (*models.WorkoutResponse, error) {
+	return s.RegisterWorkoutForUser(3, req)
+}
+
+// RegisterWorkoutForUser valida la sesión y calcula sobrecarga progresiva de manera aislada para el usuario.
+func (s *WorkoutService) RegisterWorkoutForUser(userID int, req models.CreateWorkoutRequest) (*models.WorkoutResponse, error) {
+	if userID <= 0 {
+		userID = 3
+	}
 	if req.ExerciseID <= 0 {
 		return nil, fmt.Errorf("exercise_id inválido: debe ser mayor a 0")
 	}
@@ -73,7 +170,7 @@ func (s *WorkoutService) RegisterWorkout(req models.CreateWorkoutRequest) (*mode
 
 	totalVolume := req.Sets * req.Reps
 
-	lastWorkout, err := s.repo.GetLastWorkoutByExercise(req.ExerciseID)
+	lastWorkout, err := s.repo.GetLastWorkoutByExerciseForUser(userID, req.ExerciseID)
 	if err != nil {
 		return nil, fmt.Errorf("error al obtener historial previo del ejercicio: %w", err)
 	}
@@ -111,6 +208,7 @@ func (s *WorkoutService) RegisterWorkout(req models.CreateWorkoutRequest) (*mode
 	coachMessage := s.generateCoachFeedback(exercise.Name, req.Sets, req.Reps, totalVolume, volumeDiff, coachName, isFirstWorkout, ragContext)
 
 	newLog := &models.WorkoutLog{
+		UserID:       userID,
 		ExerciseID:   req.ExerciseID,
 		Sets:         req.Sets,
 		Reps:         req.Reps,
@@ -124,8 +222,14 @@ func (s *WorkoutService) RegisterWorkout(req models.CreateWorkoutRequest) (*mode
 		return nil, fmt.Errorf("error al guardar entrenamiento en base de datos: %w", err)
 	}
 
+	respCreatedAt := newLog.CreatedAt
+	if respCreatedAt.IsZero() {
+		respCreatedAt = time.Now()
+	}
+
 	response := &models.WorkoutResponse{
 		ID:           newLog.ID,
+		UserID:       userID,
 		ExerciseID:   exercise.ID,
 		ExerciseName: exercise.Name,
 		MuscleGroup:  exercise.MuscleGroup,
@@ -135,29 +239,95 @@ func (s *WorkoutService) RegisterWorkout(req models.CreateWorkoutRequest) (*mode
 		VolumeDiff:   newLog.VolumeDiff,
 		CoachName:    newLog.CoachName,
 		CoachMessage: newLog.CoachMessage,
-		CreatedAt:    time.Now(),
+		CreatedAt:    respCreatedAt,
 	}
 
 	return response, nil
 }
 
-// GetAnalyticsInsights procesa matemáticamente el historial de cada ejercicio para detectar
-// patrones, volumen medio, tasa de crecimiento, mesetas/fatiga y predicción para la siguiente sesión.
+type analyticsSample struct {
+	id          int
+	source      string // "workout" o "session"
+	totalVolume int
+	timestamp   time.Time
+}
+
+// GetAnalyticsInsights procesa matemáticamente el historial unificado (workout_logs + daily_sessions)
+// de cada ejercicio (retrocompatibilidad por defecto usuario Mariano ID 3).
 func (s *WorkoutService) GetAnalyticsInsights() ([]models.AnalyticsInsight, error) {
+	return s.GetAnalyticsInsightsForUser(3)
+}
+
+// GetAnalyticsInsightsForUser procesa matemáticamente el historial unificado de forma aislada por usuario.
+func (s *WorkoutService) GetAnalyticsInsightsForUser(userID int) ([]models.AnalyticsInsight, error) {
+	if userID <= 0 {
+		userID = 3
+	}
 	exercises, err := s.repo.GetAllExercises()
 	if err != nil {
 		return nil, fmt.Errorf("error al consultar ejercicios para insights: %w", err)
 	}
 
-	insights := make([]models.AnalyticsInsight, 0)
+	// Cargar sesiones diarias una sola vez si sessionRepo está conectado
+	sessionSamplesByEx := make(map[int][]analyticsSample)
+	if s.sessionRepo != nil {
+		recentSessions, sessErr := s.sessionRepo.GetRecentDailySessionsForUser(userID, 30)
+		if sessErr != nil {
+			log.Printf("[WorkoutService] Advertencia al consultar daily_sessions para analytics: %v", sessErr)
+		} else {
+			for _, sess := range recentSessions {
+				ts := sess.CreatedAt
+				if parsed, pErr := time.Parse("2006-01-02", strings.TrimSpace(sess.SessionDate)); pErr == nil {
+					ts = time.Date(parsed.Year(), parsed.Month(), parsed.Day(), 23, 59, 59, 0, time.UTC)
+				}
+				for _, exDetail := range sess.Exercises {
+					sessionSamplesByEx[exDetail.ExerciseID] = append(sessionSamplesByEx[exDetail.ExerciseID], analyticsSample{
+						id:          sess.ID,
+						source:      "session",
+						totalVolume: exDetail.Volume,
+						timestamp:   ts,
+					})
+				}
+			}
+		}
+	}
+
+	insights := make([]models.AnalyticsInsight, 0, len(exercises))
+	ragCache := make(map[string]struct{ doc, section string })
 
 	for _, ex := range exercises {
-		logs, err := s.repo.GetWorkoutsByExercise(ex.ID, 10)
+		workoutLogs, err := s.repo.GetWorkoutsByExerciseForUser(userID, ex.ID, 15)
 		if err != nil {
 			return nil, fmt.Errorf("error al consultar historial de ejercicio %s: %w", ex.Name, err)
 		}
 
-		if len(logs) == 0 {
+		samples := make([]analyticsSample, 0, len(workoutLogs)+len(sessionSamplesByEx[ex.ID]))
+		for _, w := range workoutLogs {
+			samples = append(samples, analyticsSample{
+				id:          w.ID,
+				source:      "workout",
+				totalVolume: w.TotalVolume,
+				timestamp:   w.CreatedAt,
+			})
+		}
+		samples = append(samples, sessionSamplesByEx[ex.ID]...)
+
+		// Ordenar descendente (más reciente primero) evitando colisión de IDs entre tablas
+		sort.SliceStable(samples, func(i, j int) bool {
+			if !samples[i].timestamp.Equal(samples[j].timestamp) {
+				return samples[i].timestamp.After(samples[j].timestamp)
+			}
+			if samples[i].source != samples[j].source {
+				return samples[i].source > samples[j].source
+			}
+			return samples[i].id > samples[j].id
+		})
+
+		if len(samples) > 15 {
+			samples = samples[:15]
+		}
+
+		if len(samples) == 0 {
 			insights = append(insights, models.AnalyticsInsight{
 				ExerciseID:          ex.ID,
 				ExerciseName:        ex.Name,
@@ -170,21 +340,20 @@ func (s *WorkoutService) GetAnalyticsInsights() ([]models.AnalyticsInsight, erro
 				CoachName:           "Goku",
 				CoachPrediction:     "¡Aún no has entrenado este ejercicio! Comienza hoy mismo con una serie moderada para medir tu poder de pelea.",
 				RecommendedAction:   "Registrar tu primera sesión de referencia (baseline).",
-				KnowledgeSources:    []string{"progresiones_calistenia.md"},
+				KnowledgeSources:    []string{"05_progresiones_calistenia_avanzada.md"},
 			})
 			continue
 		}
 
 		// Cálculo matemático de métricas
-		totalSessions := len(logs)
+		totalSessions := len(samples)
 		var sumVol int
-		for _, l := range logs {
-			sumVol += l.TotalVolume
+		for _, l := range samples {
+			sumVol += l.totalVolume
 		}
 		avgVolume := math.Round((float64(sumVol)/float64(totalSessions))*10) / 10
 
-		// Detección de patrones y mesetas (los logs vienen ordenados DESC: logs[0] es el más reciente)
-		latestVol := logs[0].TotalVolume
+		latestVol := samples[0].totalVolume
 		var trend string
 		var status string
 		var growthRate float64
@@ -198,60 +367,70 @@ func (s *WorkoutService) GetAnalyticsInsights() ([]models.AnalyticsInsight, erro
 			coachName = "Goku"
 			recommendedAction = "Intenta sumar 2 repeticiones en tu próxima sesión respetando la técnica estricta."
 		} else {
-			prevVol := logs[1].TotalVolume
+			prevVol := samples[1].totalVolume
 			diff := latestVol - prevVol
-			growthRate = math.Round((float64(diff)/float64(prevVol))*1000) / 10
+			if prevVol > 0 {
+				growthRate = math.Round((float64(diff)/float64(prevVol))*1000) / 10
+			}
 
 			// Detección de meseta: 2 o más sesiones estancado o decreciente
 			if latestVol <= prevVol {
-				if totalSessions >= 3 && logs[1].TotalVolume <= logs[2].TotalVolume {
+				if totalSessions >= 3 && samples[1].totalVolume <= samples[2].totalVolume {
 					status = "Meseta / Estancamiento"
 					trend = "Estancado"
 					coachName = "Vegeta"
-					recommendedAction = "Aplica pausas isométricas de 2s en la contracción o reduce el descanso a 60s."
+					recommendedAction = "Aplica pausas isométricas de 1-2s en la contracción o reduce el descanso entre series a 60-75s."
 				} else if diff < -5 {
 					status = "Fatiga Detectada"
 					trend = "Descendente"
 					coachName = "Vegeta"
-					recommendedAction = "Programa una sesión de descarga activa (deload) al 70% de volumen para recuperación neuromuscular."
+					recommendedAction = "Programa una sesión de descarga activa (deload) al 40-50% de series a RIR 4-5 para recuperación neuromuscular."
 				} else {
 					status = "Variación Ligera"
 					trend = "Neutro"
 					coachName = "Vegeta"
-					recommendedAction = "Concéntrate en la fase excéntrica lenta (3 segundos) para forzar la adaptación."
+					recommendedAction = "Concéntrate en la fase excéntrica lenta (3-4 segundos) para forzar la adaptación."
 				}
 			} else {
 				status = "Sobrecarga Óptima"
 				trend = "Ascendente"
 				coachName = "Goku"
-				recommendedAction = "¡Excelente progresión! Mantén el mismo número de series e intenta agregar 1 repetición más."
+				recommendedAction = "¡Excelente progresión! Mantén el rango RIR 1-3 e intenta agregar 1 repetición o 1s de pausa isométrica."
 			}
 		}
 
 		// Predicción matemática del próximo volumen
 		var predictedNextVolume int
-		if status == "Sobrecarga Óptima" {
+		switch status {
+		case "Sobrecarga Óptima":
 			predictedNextVolume = latestVol + int(math.Max(2, math.Round(float64(latestVol)*0.05)))
-		} else if status == "Meseta / Estancamiento" {
-			predictedNextVolume = latestVol // Romper meseta mediante densidad/técnica antes de subir reps
-		} else if status == "Fatiga Detectada" {
-			predictedNextVolume = int(float64(latestVol) * 0.75) // Descarga
-		} else {
+		case "Meseta / Estancamiento":
+			predictedNextVolume = latestVol
+		case "Fatiga Detectada":
+			predictedNextVolume = int(float64(latestVol) * 0.75)
+		default:
 			predictedNextVolume = latestVol + 2
 		}
 
 		// RAG: Recuperar fragmento técnico de la base de conocimiento para fundamentar la predicción
 		var sourceDoc string
-		var ragSnippet string
+		var sectionTitle string
 		if s.retriever != nil {
-			matches, err := s.retriever.Retrieve(fmt.Sprintf("%s %s sobrecarga calistenia", ex.Name, status), 1)
-			if err == nil && len(matches) > 0 {
-				sourceDoc = matches[0].DocName
-				ragSnippet = matches[0].Content
+			cacheKey := fmt.Sprintf("%s %s sobrecarga calistenia", ex.Name, status)
+			if cached, ok := ragCache[cacheKey]; ok {
+				sourceDoc = cached.doc
+				sectionTitle = cached.section
+			} else {
+				matches, err := s.retriever.Retrieve(cacheKey, 1)
+				if err == nil && len(matches) > 0 {
+					sourceDoc = matches[0].DocName
+					sectionTitle = matches[0].SectionTitle
+				}
+				ragCache[cacheKey] = struct{ doc, section string }{doc: sourceDoc, section: sectionTitle}
 			}
 		}
 		if sourceDoc == "" {
-			sourceDoc = "sobrecarga_progresiva.md"
+			sourceDoc = "01_hipertrofia_y_sobrecarga_progresiva.md"
 		}
 
 		// Redacción de la predicción fundamentada por el Coach
@@ -262,10 +441,10 @@ func (s *WorkoutService) GetAnalyticsInsights() ([]models.AnalyticsInsight, erro
 			coachPrediction = fmt.Sprintf("¡Atención, insecto! Has caído en una fase de %s (%+0.1f%%). Según los registros de la gravedad, tu objetivo para la próxima sesión debe fijarse en %d repeticiones estrictas. ¡No bajes la guardia!", strings.ToLower(status), growthRate, predictedNextVolume)
 		}
 
-		if ragSnippet != "" {
-			// Enriquecer recomendación si hay fragmento RAG
-			firstLine := strings.Split(strings.TrimSpace(ragSnippet), "\n")[0]
-			recommendedAction = fmt.Sprintf("%s (Ref: %s)", recommendedAction, firstLine)
+		if sectionTitle != "" {
+			recommendedAction = fmt.Sprintf("%s (Ref: %s — %s)", recommendedAction, sourceDoc, sectionTitle)
+		} else {
+			recommendedAction = fmt.Sprintf("%s (Ref: %s)", recommendedAction, sourceDoc)
 		}
 
 		insights = append(insights, models.AnalyticsInsight{
@@ -287,49 +466,129 @@ func (s *WorkoutService) GetAnalyticsInsights() ([]models.AnalyticsInsight, erro
 	return insights, nil
 }
 
-// AskCoachWithRAG responde consultas abiertas del usuario sobre técnica, anatomía y rutinas,
-// recuperando fragmentos relevantes de los archivos Markdown y citando las fuentes.
+// AskCoachWithRAG responde consultas abiertas del usuario sobre técnica, anatomía, cadencia y rutinas (retrocompatibilidad usuario Mariano ID 3).
 func (s *WorkoutService) AskCoachWithRAG(req models.AskRAGRequest) (*models.AskRAGResponse, error) {
+	return s.AskCoachWithRAGForUser(3, req)
+}
+
+// AskCoachWithRAGForUser responde consultas abiertas del usuario aislando el historial y contexto de dicho usuario.
+func (s *WorkoutService) AskCoachWithRAGForUser(userID int, req models.AskRAGRequest) (*models.AskRAGResponse, error) {
+	if userID <= 0 {
+		userID = 3
+	}
 	question := strings.TrimSpace(req.Question)
 	if question == "" {
 		return nil, fmt.Errorf("la pregunta no puede estar vacía")
 	}
 
-	// 1. RAG Retrieval: Extraer los 2 fragmentos más relevantes
+	// 1. Cargar historial completo del atleta para memoria y detección de cadencia
+	var sessions []models.DailySessionResponse
+	if s.sessionRepo != nil {
+		var err error
+		sessions, err = s.sessionRepo.GetRecentDailySessionsForUser(userID, 30)
+		if err != nil {
+			log.Printf("[WorkoutService] Advertencia al consultar sesiones para AskCoach: %v", err)
+		}
+	}
+
+	var workouts []models.WorkoutResponse
+	if s.repo != nil {
+		var err error
+		workouts, err = s.repo.GetRecentWorkoutsForUser(userID, 20)
+		if err != nil {
+			log.Printf("[WorkoutService] Advertencia al consultar workouts para AskCoach: %v", err)
+		}
+	}
+
+	cadence := AnalyzeTrainingCadence(sessions, workouts, time.Now().Format("2006-01-02"))
+	historySummary := FormatFullHistoryForPrompt(sessions, workouts, cadence)
+
+	// Detectar señales de dolor/lesión/interrupción tanto en la pregunta como en notas recientes
+	qHasPain, qArea := DetectPainOrInjurySignal(question)
+	var recentPainNote, recentPainDate, recentPainArea string
+	recentHasPain := false
+	scanLimit := len(sessions)
+	if scanLimit > 3 {
+		scanLimit = 3
+	}
+	for i := 0; i < scanLimit; i++ {
+		if ok, area := DetectPainOrInjurySignal(sessions[i].Notes); ok {
+			recentHasPain = true
+			recentPainNote = strings.TrimSpace(sessions[i].Notes)
+			recentPainDate = sessions[i].SessionDate
+			recentPainArea = area
+			break
+		}
+	}
+	hasPainAlert := qHasPain || recentHasPain
+	affectedArea := qArea
+	if affectedArea == "" {
+		affectedArea = recentPainArea
+	}
+
+	// 2. RAG Retrieval: Extraer los 3 fragmentos más relevantes
 	sources := make([]string, 0)
+	seenSources := make(map[string]bool)
+	var matches []models.ChunkMatch
 	var ragContextBuilder strings.Builder
 
 	if s.retriever != nil {
-		matches, err := s.retriever.Retrieve(question, 2)
-		if err == nil {
+		ragQuery := question
+		if hasPainAlert {
+			ragQuery = fmt.Sprintf("%s prevención lesiones dolor recuperación descarga %s %s", question, affectedArea, recentPainNote)
+		}
+		retrieved, err := s.retriever.Retrieve(ragQuery, 3)
+		if err != nil {
+			log.Printf("[WorkoutService] Advertencia al recuperar RAG en AskCoach: %v", err)
+		} else {
+			matches = retrieved
 			for _, m := range matches {
-				sources = append(sources, m.DocName)
-				ragContextBuilder.WriteString(fmt.Sprintf("\n--- DOCUMENTO: %s ---\n%s\n", m.DocName, m.Content))
+				if m.DocName != "" && !seenSources[m.DocName] {
+					seenSources[m.DocName] = true
+					sources = append(sources, m.DocName)
+				}
+				secTitle := m.SectionTitle
+				if secTitle == "" {
+					secTitle = "General"
+				}
+				ragContextBuilder.WriteString(fmt.Sprintf("\n--- FUENTE: %s | SECCIÓN: %s ---\n%s\n", m.DocName, secTitle, m.Content))
 			}
 		}
 	}
 
 	if len(sources) == 0 {
-		sources = append(sources, "sobrecarga_progresiva.md")
+		if hasPainAlert {
+			sources = append(sources, "02_biomecanica_y_prevencion_lesiones.md", "03_fisiologia_recuperacion_y_nutricion.md")
+		} else {
+			sources = append(sources, "01_hipertrofia_y_sobrecarga_progresiva.md")
+		}
 	}
 
-	// 2. Determinar Coach asignado según tono de la pregunta
+	// 3. Determinar Coach asignado según tema técnico, lesiones/dolor reciente o mención explícita
+	lowerQ := strings.ToLower(question)
+	explicitGoku := strings.Contains(lowerQ, "goku") && !strings.Contains(lowerQ, "vegeta")
 	coachName := "Goku"
-	if strings.Contains(strings.ToLower(question), "fallo") ||
-		strings.Contains(strings.ToLower(question), "estanc") ||
-		strings.Contains(strings.ToLower(question), "disciplina") ||
-		strings.Contains(strings.ToLower(question), "dolor") {
+	if !explicitGoku && (hasPainAlert ||
+		strings.Contains(lowerQ, "fallo") ||
+		strings.Contains(lowerQ, "estanc") ||
+		strings.Contains(lowerQ, "disciplina") ||
+		strings.Contains(lowerQ, "dolor") ||
+		strings.Contains(lowerQ, "lesion") ||
+		strings.Contains(lowerQ, "lesión") ||
+		strings.Contains(lowerQ, "codo") ||
+		strings.Contains(lowerQ, "hombro") ||
+		strings.Contains(lowerQ, "descarga") ||
+		strings.Contains(lowerQ, "deload") ||
+		strings.Contains(lowerQ, "fatiga") ||
+		strings.Contains(lowerQ, "precaucion") ||
+		strings.Contains(lowerQ, "precaución") ||
+		strings.Contains(lowerQ, "sobreentrenamiento") ||
+		strings.Contains(lowerQ, "vegeta")) {
 		coachName = "Vegeta"
 	}
 
-	// 3. Consultar modelo local o fallback estructurado
-	answer := s.generateRAGAnswer(question, coachName, ragContextBuilder.String())
-
-	return &models.AskRAGResponse{
-		Answer:    answer,
-		CoachName: coachName,
-		Sources:   sources,
-	}, nil
+	// 4. Consultar modelo local con prompt estricto RAG-only o fallback estructurado
+	return s.generateRAGAnswer(question, coachName, cadence, historySummary, ragContextBuilder.String(), sources, matches, recentPainNote, recentPainDate, affectedArea), nil
 }
 
 // generateCoachFeedback construye el prompt para peticiones de entrenamiento y llama a llama.cpp
@@ -340,7 +599,7 @@ func (s *WorkoutService) generateCoachFeedback(
 	isFirstWorkout bool,
 	ragContext string,
 ) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
 	defer cancel()
 
 	aiResponse, err := s.callLlamaCpp(ctx, exerciseName, sets, reps, totalVolume, volumeDiff, coachName, isFirstWorkout, ragContext)
@@ -352,53 +611,103 @@ func (s *WorkoutService) generateCoachFeedback(
 	return s.getFallbackMessage(coachName, isFirstWorkout)
 }
 
-// generateRAGAnswer responde una consulta abierta inyectando el contexto documental
-func (s *WorkoutService) generateRAGAnswer(question, coachName, ragContext string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+// generateRAGAnswer responde una consulta abierta inyectando historial completo, cadencia y contexto documental.
+func (s *WorkoutService) generateRAGAnswer(
+	question string,
+	coachName string,
+	cadence CadenceAnalysis,
+	historySummary string,
+	ragContext string,
+	allowedSources []string,
+	matches []models.ChunkMatch,
+	recentPainNote string,
+	recentPainDate string,
+	affectedArea string,
+) *models.AskRAGResponse {
+	ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
 	defer cancel()
 
-	var systemPrompt string
+	var personaInstruction string
 	if coachName == "Goku" {
-		systemPrompt = "Eres Son Goku de Dragon Ball. Eres un coach de calistenia humilde, alegre y motivador. Responde a la pregunta del alumno en MÁXIMO 2 o 3 oraciones, apoyándote en el siguiente contexto de la Base de Conocimiento de Capsule Corp."
+		personaInstruction = "Eres Son Goku de Dragon Ball. Eres entusiasta, fraternal y motivador; conoces el historial exacto del atleta y sugieres progresiones o próximas rutinas alineadas a su cadencia."
 	} else {
-		systemPrompt = "Eres el Príncipe Vegeta de Dragon Ball. Eres un coach orgulloso, severo y exigente. Responde a la pregunta del alumno en MÁXIMO 2 o 3 oraciones usando expresiones como '¡Insecto!', apoyándote en el siguiente contexto de la Base de Conocimiento de Capsule Corp."
+		personaInstruction = "Eres el Príncipe Vegeta de Dragon Ball. Eres orgulloso, severo y exigente ('¡Insecto!'); priorizas la biomecánica estricta, salud articular/tendinosa y prevención de lesiones o fatiga del SNC."
 	}
 
-	userPrompt := fmt.Sprintf("Contexto Técnico de la Base de Conocimiento:%s\nPregunta del alumno: %s\nResponde como %s fundamentando brevemente tu consejo.", ragContext, question, coachName)
+	systemPrompt := fmt.Sprintf(`%s
+REGLA CRÍTICA ANTI-ALUCINACIÓN:
+- Basa tu respuesta EXCLUSIVAMENTE en los fragmentos RAG proporcionados y en el historial real del atleta.
+- NO inventes datos, cifras ni archivos que no estén en el contexto RAG.
+- Responde ÚNICAMENTE con un objeto JSON válido con esta estructura exacta:
+{
+  "answer": "Respuesta directa en personaje (3-5 oraciones) integrando el historial del atleta y el fundamento RAG.",
+  "recommended_action": "Acción técnica puntual para la siguiente sesión.",
+  "precaution_note": "Nota biomecánica de precaución articular/tendinosa o de recuperación.",
+  "sources": ["archivo.md"]
+}`, personaInstruction)
+
+	painReminder := ""
+	if recentPainNote != "" {
+		zone := affectedArea
+		if zone == "" {
+			zone = "la zona afectada"
+		}
+		painReminder = fmt.Sprintf(
+			"\nALERTA DE SESIÓN RECIENTE (%s): El atleta reportó dolor/interrupción en sus notas: \"%s\" (zona: %s). Tenlo en cuenta explícitamente para proteger %s.\n",
+			recentPainDate, recentPainNote, zone, zone,
+		)
+	}
+
+	userPrompt := fmt.Sprintf(
+		"%s%s\n\nFuentes RAG permitidas: %s\n\nContexto Técnico de la Base de Conocimiento (RAG):%s\n\nPregunta del atleta: %s\nGenera el JSON estructurado.",
+		historySummary, painReminder, strings.Join(allowedSources, ", "), ragContext, question,
+	)
 
 	payload := openAIChatRequest{
-		Model: "local",
+		Model: getLlamaModelAlias(),
 		Messages: []openAIChatMessage{
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: userPrompt},
 		},
-		MaxTokens:   100,
-		Temperature: 0.7,
+		MaxTokens:   450,
+		Temperature: 0.4,
 	}
 
 	bodyBytes, err := json.Marshal(payload)
 	if err == nil {
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.aiEndpoint, bytes.NewBuffer(bodyBytes))
-		if err == nil {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, s.aiEndpoint, bytes.NewBuffer(bodyBytes))
+		if reqErr == nil {
 			req.Header.Set("Content-Type", "application/json")
-			resp, err := s.httpClient.Do(req)
-			if err == nil {
+			resp, doErr := s.httpClient.Do(req)
+			if doErr == nil {
 				defer resp.Body.Close()
 				if resp.StatusCode == http.StatusOK {
 					var chatResp openAIChatResponse
-					if err := json.NewDecoder(resp.Body).Decode(&chatResp); err == nil && len(chatResp.Choices) > 0 {
-						return strings.TrimSpace(chatResp.Choices[0].Message.Content)
+					if decErr := json.NewDecoder(resp.Body).Decode(&chatResp); decErr == nil && len(chatResp.Choices) > 0 {
+						raw := chatResp.Choices[0].Message.Content
+						if answer, action, precaution, parsedSources, ok := parseAskCoachJSON(raw, allowedSources); ok {
+							if action == "" {
+								action = buildCleanActionFromMatches(matches, cadence)
+							}
+							if precaution == "" {
+								precaution = BuildDeterministicAskFallback(question, coachName, cadence, matches, recentPainNote).PrecautionNote
+							}
+							return &models.AskRAGResponse{
+								Answer:            answer,
+								CoachName:         coachName,
+								Sources:           parsedSources,
+								DetectedPattern:   cadence.TrainingPattern,
+								RecommendedAction: action,
+								PrecautionNote:    precaution,
+							}
+						}
 					}
 				}
 			}
 		}
 	}
 
-	// Fallback RAG si llama.cpp no responde a tiempo
-	if coachName == "Goku" {
-		return "¡Buena pregunta! Según los manuales de Capsule Corp, la clave está en cuidar la técnica estricta y permitir que tus músculos completen la supercompensación de 48 horas. ¡Descansa bien y vuelve con todo tu ki!"
-	}
-	return "¡Escucha con atención, insecto! La ciencia del entrenamiento dice que para romper cualquier límite debes controlar la fase excéntrica y no inventar excusas. ¡Aplica intensidad en la gravedad y entrena con disciplina!"
+	return BuildDeterministicAskFallback(question, coachName, cadence, matches, recentPainNote)
 }
 
 // Estructuras JSON para la API de llama.cpp
@@ -450,7 +759,7 @@ func (s *WorkoutService) callLlamaCpp(
 	}
 
 	payload := openAIChatRequest{
-		Model: "local",
+		Model: getLlamaModelAlias(),
 		Messages: []openAIChatMessage{
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: userPrompt},

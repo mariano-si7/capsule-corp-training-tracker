@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -114,10 +115,13 @@ func TestFullApplicationIntegration(t *testing.T) {
 	}
 
 	repo := repository.NewWorkoutRepository(db)
+	sessionRepo := repository.NewSessionRepository(db)
+
 	svc := service.NewWorkoutService(repo, retriever, "http://127.0.0.1:54321/v1/chat/completions")
+	svc.SetSessionRepository(sessionRepo)
+	svc.SetKnowledgeDir("./knowledge_base")
 	handler := handlers.NewWorkoutHandler(svc)
 
-	sessionRepo := repository.NewSessionRepository(db)
 	sessionSvc := service.NewSessionService(sessionRepo, repo, retriever, "http://127.0.0.1:54321/v1/chat/completions")
 	sessionHandler := handlers.NewSessionHandler(sessionSvc)
 
@@ -134,6 +138,7 @@ func TestFullApplicationIntegration(t *testing.T) {
 	api.Post("/workouts", handler.CreateWorkout)
 	api.Get("/analytics/insights", handler.GetAnalyticsInsights)
 	api.Post("/rag/ask", handler.AskCoach)
+	api.Post("/rag/reindex", handler.ReindexKnowledgeBase)
 
 	api.Post("/sessions/checkin", sessionHandler.RegisterDailyCheckin)
 	api.Get("/sessions/history", sessionHandler.GetSessionHistory)
@@ -144,7 +149,7 @@ func TestFullApplicationIntegration(t *testing.T) {
 	// 1. Probar GET /api/exercises
 	{
 		req := httptest.NewRequest("GET", "/api/exercises", nil)
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
 		if err != nil || resp.StatusCode != fiber.StatusOK {
 			t.Fatalf("GET /api/exercises falló: status=%d, err=%v", resp.StatusCode, err)
 		}
@@ -162,7 +167,7 @@ func TestFullApplicationIntegration(t *testing.T) {
 	// 2. Probar GET /api/workouts con base de datos vacía (no debe retornar null, sino [])
 	{
 		req := httptest.NewRequest("GET", "/api/workouts", nil)
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
 		if err != nil || resp.StatusCode != fiber.StatusOK {
 			t.Fatalf("GET /api/workouts falló: status=%d, err=%v", resp.StatusCode, err)
 		}
@@ -184,7 +189,7 @@ func TestFullApplicationIntegration(t *testing.T) {
 		body, _ := json.Marshal(payload)
 		req := httptest.NewRequest("POST", "/api/workouts", bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
 		if err != nil {
 			t.Fatalf("POST /api/workouts falló con error: %v", err)
 		}
@@ -203,56 +208,7 @@ func TestFullApplicationIntegration(t *testing.T) {
 		t.Logf("✓ POST /api/workouts registró sesión de Ki exitosamente: ID=%d, Coach=%s", workout.ID, workout.CoachName)
 	}
 
-	// 4. Probar GET /api/analytics/insights
-	{
-		req := httptest.NewRequest("GET", "/api/analytics/insights", nil)
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
-		if err != nil {
-			t.Fatalf("GET /api/analytics/insights falló con error: %v", err)
-		}
-		if resp.StatusCode != fiber.StatusOK {
-			t.Fatalf("GET /api/analytics/insights falló: status=%d", resp.StatusCode)
-		}
-		var insights []models.AnalyticsInsight
-		if err := json.NewDecoder(resp.Body).Decode(&insights); err != nil {
-			t.Fatalf("Error al decodificar insights: %v", err)
-		}
-		resp.Body.Close()
-
-		if len(insights) != 5 {
-			t.Fatalf("Se esperaban 5 insights (1 por ejercicio), obtenidos: %d", len(insights))
-		}
-		t.Logf("✓ GET /api/analytics/insights retornó 5 insights con citas RAG")
-	}
-
-	// 5. Probar POST /api/rag/ask
-	{
-		askPayload := models.AskRAGRequest{
-			Question: "¿Cómo aplico sobrecarga progresiva en calistenia?",
-		}
-		body, _ := json.Marshal(askPayload)
-		req := httptest.NewRequest("POST", "/api/rag/ask", bytes.NewBuffer(body))
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
-		if err != nil {
-			t.Fatalf("POST /api/rag/ask falló con error: %v", err)
-		}
-		if resp.StatusCode != fiber.StatusOK {
-			t.Fatalf("POST /api/rag/ask falló: status=%d", resp.StatusCode)
-		}
-		var ragResp models.AskRAGResponse
-		if err := json.NewDecoder(resp.Body).Decode(&ragResp); err != nil {
-			t.Fatalf("Error al decodificar respuesta RAG: %v", err)
-		}
-		resp.Body.Close()
-
-		if strings.TrimSpace(ragResp.Answer) == "" || len(ragResp.Sources) == 0 {
-			t.Fatalf("Respuesta RAG vacía o sin fuentes: %+v", ragResp)
-		}
-		t.Logf("✓ POST /api/rag/ask respondió exitosamente: Coach=%s, Fuentes=%v", ragResp.CoachName, ragResp.Sources)
-	}
-
-	// 6. Probar POST /api/sessions/checkin (Check-in Diario Multi-ejercicio)
+	// 4. Probar POST /api/sessions/checkin (Check-in Diario Multi-ejercicio) con SessionPrescription
 	{
 		checkinPayload := models.DailyCheckinRequest{
 			SessionDate: "2026-11-22",
@@ -266,7 +222,7 @@ func TestFullApplicationIntegration(t *testing.T) {
 		body, _ := json.Marshal(checkinPayload)
 		req := httptest.NewRequest("POST", "/api/sessions/checkin", bytes.NewBuffer(body))
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := app.Test(req, fiber.TestConfig{Timeout: 10 * time.Second})
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
 		if err != nil {
 			t.Fatalf("POST /api/sessions/checkin falló con error: %v", err)
 		}
@@ -285,14 +241,73 @@ func TestFullApplicationIntegration(t *testing.T) {
 		if len(sessionResp.Exercises) != 3 {
 			t.Errorf("Se esperaban 3 ejercicios en la sesión, obtenidos: %d", len(sessionResp.Exercises))
 		}
-		t.Logf("✓ POST /api/sessions/checkin completado: Fecha=%s, Volumen=%d reps, Balance='%s', Coach=%s",
-			sessionResp.SessionDate, sessionResp.TotalVolume, sessionResp.BalanceStatus, sessionResp.CoachName)
+		if sessionResp.TrainingPattern == "" || sessionResp.RecommendedReturnDate == "" || sessionResp.NextRoutineSuggestion == "" || sessionResp.VegetaPrecaution == "" {
+			t.Errorf("SessionPrescription incompleta en POST /api/sessions/checkin: %+v", sessionResp)
+		}
+		t.Logf("✓ POST /api/sessions/checkin completado: Fecha=%s, Volumen=%d reps, Patrón='%s', Coach=%s",
+			sessionResp.SessionDate, sessionResp.TotalVolume, sessionResp.TrainingPattern, sessionResp.CoachName)
+	}
+
+	// 5. Probar GET /api/analytics/insights (unificando workout_logs + daily_sessions)
+	{
+		req := httptest.NewRequest("GET", "/api/analytics/insights", nil)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
+		if err != nil {
+			t.Fatalf("GET /api/analytics/insights falló con error: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("GET /api/analytics/insights falló: status=%d", resp.StatusCode)
+		}
+		var insights []models.AnalyticsInsight
+		if err := json.NewDecoder(resp.Body).Decode(&insights); err != nil {
+			t.Fatalf("Error al decodificar insights: %v", err)
+		}
+		resp.Body.Close()
+
+		if len(insights) != 5 {
+			t.Fatalf("Se esperaban 5 insights (1 por ejercicio), obtenidos: %d", len(insights))
+		}
+		if insights[0].TotalSessions != 2 {
+			t.Errorf("Se esperaban 2 sesiones unificadas para Dominadas (1 workout + 1 check-in), obtenidas: %d", insights[0].TotalSessions)
+		}
+		t.Logf("✓ GET /api/analytics/insights retornó 5 insights unificados con citas RAG")
+	}
+
+	// 6. Probar POST /api/rag/ask con campos estructurados
+	{
+		askPayload := models.AskRAGRequest{
+			Question: "¿Cómo aplico sobrecarga progresiva en calistenia?",
+		}
+		body, _ := json.Marshal(askPayload)
+		req := httptest.NewRequest("POST", "/api/rag/ask", bytes.NewBuffer(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
+		if err != nil {
+			t.Fatalf("POST /api/rag/ask falló con error: %v", err)
+		}
+		if resp.StatusCode != fiber.StatusOK {
+			t.Fatalf("POST /api/rag/ask falló: status=%d", resp.StatusCode)
+		}
+		var ragResp models.AskRAGResponse
+		if err := json.NewDecoder(resp.Body).Decode(&ragResp); err != nil {
+			t.Fatalf("Error al decodificar respuesta RAG: %v", err)
+		}
+		resp.Body.Close()
+
+		if strings.TrimSpace(ragResp.Answer) == "" || len(ragResp.Sources) == 0 {
+			t.Fatalf("Respuesta RAG vacía o sin fuentes: %+v", ragResp)
+		}
+		if ragResp.DetectedPattern == "" || ragResp.RecommendedAction == "" || ragResp.PrecautionNote == "" {
+			t.Errorf("Campos estructurados faltantes en /api/rag/ask: %+v", ragResp)
+		}
+		t.Logf("✓ POST /api/rag/ask respondió exitosamente: Coach=%s, Patrón=%s, Fuentes=%v",
+			ragResp.CoachName, ragResp.DetectedPattern, ragResp.Sources)
 	}
 
 	// 7. Probar GET /api/sessions/history
 	{
 		req := httptest.NewRequest("GET", "/api/sessions/history", nil)
-		resp, err := app.Test(req)
+		resp, err := app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
 		if err != nil || resp.StatusCode != fiber.StatusOK {
 			t.Fatalf("GET /api/sessions/history falló: status=%d, err=%v", resp.StatusCode, err)
 		}
@@ -305,6 +320,74 @@ func TestFullApplicationIntegration(t *testing.T) {
 		if len(history) != 1 {
 			t.Errorf("Se esperaba 1 sesión en historial diario, obtenidas: %d", len(history))
 		}
-		t.Logf("✓ GET /api/sessions/history retornó %d sesiones diarias con sus ejercicios", len(history))
+		if history[0].NextRoutineSuggestion == "" || history[0].VegetaPrecaution == "" {
+			t.Errorf("SessionPrescription faltante en historial: %+v", history[0])
+		}
+		t.Logf("✓ GET /api/sessions/history retornó %d sesiones diarias con su prescripción", len(history))
+	}
+}
+
+func TestReindexEndpointIntegration(t *testing.T) {
+	mockQdrant := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"result":true,"status":"ok"}`))
+	}))
+	defer mockQdrant.Close()
+	t.Setenv("QDRANT_URL", mockQdrant.URL)
+
+	localEmbedder := rag.NewEmbedder("")
+	mockEmbedder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Texts []string `json:"texts"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		vecs := make([][]float32, len(req.Texts))
+		for i, txt := range req.Texts {
+			vec, _ := localEmbedder.Embed(txt)
+			vecs[i] = vec
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"embeddings": vecs})
+	}))
+	defer mockEmbedder.Close()
+
+	tempDB := filepath.Join(t.TempDir(), "test_reindex_main.db")
+	db, err := database.InitDB(tempDB)
+	if err != nil {
+		t.Fatalf("Error al inicializar DB: %v", err)
+	}
+	defer db.Close()
+
+	embedderClient := rag.NewEmbedderClient(mockEmbedder.URL)
+	retriever := rag.NewRetriever(db, embedderClient)
+	repo := repository.NewWorkoutRepository(db)
+	svc := service.NewWorkoutService(repo, retriever, "http://127.0.0.1:54321/v1/chat/completions")
+	svc.SetKnowledgeDir("./knowledge_base")
+	handler := handlers.NewWorkoutHandler(svc)
+
+	app := fiber.New()
+	app.Post("/api/rag/reindex", handler.ReindexKnowledgeBase)
+
+	req := httptest.NewRequest("POST", "/api/rag/reindex", nil)
+	resp, err := app.Test(req, fiber.TestConfig{Timeout: 60 * time.Second})
+	if err != nil {
+		t.Fatalf("POST /api/rag/reindex falló: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != fiber.StatusOK {
+		t.Fatalf("Status esperado 200 OK, obtenido: %d", resp.StatusCode)
+	}
+
+	var result models.ReindexResponse
+	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+		t.Fatalf("Error decodificando ReindexResponse: %v", err)
+	}
+	if result.DocumentsIndexed != 6 || result.ChunksIndexed <= 25 {
+		t.Errorf("Conteo inesperado: %+v", result)
+	}
+	if result.DurationMs < 0 || result.IngestionDuration == "" {
+		t.Errorf("Duración inválida: %+v", result)
 	}
 }

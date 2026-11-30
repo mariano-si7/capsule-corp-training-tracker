@@ -1,7 +1,12 @@
 package main
 
 import (
+	"database/sql"
 	"log"
+	"net"
+	"os"
+	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/cors"
@@ -15,14 +20,40 @@ import (
 	"capsule-corp-training/service"
 )
 
+func getEnvOrDefault(key, fallback string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return fallback
+}
+
 func main() {
 	log.Println("[Capsule Corp] Iniciando sistema de entrenamiento y motor RAG...")
 
 	// 1. Inicialización de la Base de Datos (Firebird 5 en Docker con fallback automático a SQLite)
-	dbDSN := "sysdba:MasterKey@127.0.0.1:3050/capsule_db?charset=UTF8"
-	db, err := database.InitDB(dbDSN)
-	if err != nil {
-		log.Printf("[Database Advertencia] Firebird 5 no disponible en %s (%v). Recurriendo a SQLite local (capsule_tracker.db)...", dbDSN, err)
+	dbDSN := getEnvOrDefault("FIREBIRD_DSN", "sysdba:MasterKey@127.0.0.1:3050/capsule_db?charset=UTF8")
+	shouldTryFirebird := true
+	if strings.Contains(dbDSN, "127.0.0.1:3050") || strings.Contains(dbDSN, "localhost:3050") {
+		conn, err := net.DialTimeout("tcp", "127.0.0.1:3050", 300*time.Millisecond)
+		if err != nil {
+			shouldTryFirebird = false
+		} else {
+			conn.Close()
+		}
+	}
+
+	var db *sql.DB
+	if shouldTryFirebird {
+		var err error
+		db, err = database.InitDB(dbDSN)
+		if err != nil {
+			log.Printf("[Database Advertencia] Firebird 5 no disponible en %s (%v). Recurriendo a SQLite local (capsule_tracker.db)...", dbDSN, err)
+			db = nil
+		}
+	}
+
+	if db == nil {
+		var err error
 		db, err = database.InitDB("capsule_tracker.db")
 		if err != nil {
 			log.Fatalf("Error crítico al inicializar la base de datos: %v", err)
@@ -31,8 +62,10 @@ func main() {
 	defer db.Close()
 
 	// 2. Inicialización del Subsistema RAG Dual-Model (Bi-Encoder BGE-Small + Cross-Encoder BGE-Reranker con Qdrant)
-	embedderClient := rag.NewEmbedderClient("http://127.0.0.1:8000")
-	if count, err := rag.IngestKnowledgeBase(db, "./knowledge_base", embedderClient); err != nil {
+	fastEmbedURL := getEnvOrDefault("FASTEMBED_URL", "http://127.0.0.1:8000")
+	knowledgeDir := getEnvOrDefault("KNOWLEDGE_BASE_DIR", "./knowledge_base")
+	embedderClient := rag.NewEmbedderClient(fastEmbedURL)
+	if count, err := rag.IngestKnowledgeBase(db, knowledgeDir, embedderClient); err != nil {
 		log.Printf("[RAG Advertencia] Ingestión de base de conocimiento: %v", err)
 	} else if count > 0 {
 		log.Printf("[RAG] %d fragmentos nuevos indexados en Qdrant y base relacional.", count)
@@ -44,14 +77,36 @@ func main() {
 	}
 
 	// 3. Inyección Manual de Dependencias (Wiring entre capas)
-	aiURL := "http://127.0.0.1:9090/v1/chat/completions"
+	aiURL := getEnvOrDefault("LLAMA_API_URL", "")
+	if aiURL == "" {
+		if conn, err := net.DialTimeout("tcp", "127.0.0.1:8080", 150*time.Millisecond); err == nil {
+			conn.Close()
+			aiURL = "http://127.0.0.1:8080/v1/chat/completions"
+			log.Println("[Capsule Corp] Motor IA detectado en 127.0.0.1:8080 (llama-server local).")
+		} else {
+			aiURL = "http://127.0.0.1:9090/v1/chat/completions"
+		}
+	}
 	workoutRepo := repository.NewWorkoutRepository(db)
+	sessionRepo := repository.NewSessionRepository(db)
+	userRepo := repository.NewUserRepository(db)
+
 	workoutService := service.NewWorkoutService(workoutRepo, retriever, aiURL)
+	workoutService.SetSessionRepository(sessionRepo)
+	workoutService.SetKnowledgeDir(knowledgeDir)
 	workoutHandler := handlers.NewWorkoutHandler(workoutService)
 
-	sessionRepo := repository.NewSessionRepository(db)
 	sessionService := service.NewSessionService(sessionRepo, workoutRepo, retriever, aiURL)
 	sessionHandler := handlers.NewSessionHandler(sessionService)
+
+	authService := service.NewAuthService(userRepo)
+	redisStore := database.InitRedis("")
+	defer redisStore.Close()
+	authService.SetSessionStore(redisStore)
+	authHandler := handlers.NewAuthHandler(authService)
+
+	workoutHandler.SetAuthService(authService)
+	sessionHandler.SetAuthService(authService)
 
 	// 4. Crear aplicación Fiber v3
 	app := fiber.New(fiber.Config{
@@ -64,22 +119,33 @@ func main() {
 	// Middleware CORS de Fiber v3: permite que el Frontend en Vue 3 se comunique sin bloqueos
 	app.Use(cors.New(cors.Config{
 		AllowOrigins: []string{"*"},
-		AllowHeaders: []string{"Origin, Content-Type, Accept"},
+		AllowHeaders: []string{"Origin, Content-Type, Accept, Authorization"},
 		AllowMethods: []string{"GET", "POST", "OPTIONS"},
 	}))
 
-	// 6. Registro de Endpoints REST (MVP + RAG & Analytics + Daily Sessions)
+	// 6. Registro de Endpoints REST (MVP + RAG & Analytics + Daily Sessions + Auth)
 	api := app.Group("/api")
+	// Rutas públicas
+	api.Post("/auth/register", authHandler.Register)
+	api.Post("/auth/login", authHandler.Login)
 	api.Get("/exercises", workoutHandler.GetExercises)
-	api.Get("/workouts", workoutHandler.GetWorkouts)
-	api.Post("/workouts", workoutHandler.CreateWorkout)
-	api.Get("/analytics/insights", workoutHandler.GetAnalyticsInsights)
-	api.Post("/rag/ask", workoutHandler.AskCoach)
+
+	// Rutas protegidas por Middleware de Fiber v3 + Redis
+	protected := api.Group("", handlers.NewAuthMiddleware(authService))
+	protected.Get("/auth/me", authHandler.Me)
+	protected.Post("/auth/logout", authHandler.Logout)
+
+	protected.Post("/exercises", workoutHandler.AddExercise)
+	protected.Get("/workouts", workoutHandler.GetWorkouts)
+	protected.Post("/workouts", workoutHandler.CreateWorkout)
+	protected.Get("/analytics/insights", workoutHandler.GetAnalyticsInsights)
+	protected.Post("/rag/ask", workoutHandler.AskCoach)
+	protected.Post("/rag/reindex", workoutHandler.ReindexKnowledgeBase)
 
 	// Endpoints para Check-in Diario y Sesiones Multi-ejercicio por Fecha
-	api.Post("/sessions/checkin", sessionHandler.RegisterDailyCheckin)
-	api.Get("/sessions/history", sessionHandler.GetSessionHistory)
-	api.Get("/sessions/today", sessionHandler.GetTodaySession)
+	protected.Post("/sessions/checkin", sessionHandler.RegisterDailyCheckin)
+	protected.Get("/sessions/history", sessionHandler.GetSessionHistory)
+	protected.Get("/sessions/today", sessionHandler.GetTodaySession)
 
 	// 7. Servir Frontend estático compilado en Vue 3 + Vuetify 3
 	app.Use("/", static.New("./frontend/dist"))
