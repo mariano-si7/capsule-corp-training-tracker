@@ -18,7 +18,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/capsule_app .
 FROM alpine:3.20
 WORKDIR /app
 
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk add --no-cache ca-certificates tzdata && mkdir -p /data
+
+ENV PORT=3000 \
+    SQLITE_PATH=/data/capsule_tracker.db \
+    TZ=America/Mexico_City
 
 COPY --from=backend-builder /out/capsule_app /app/capsule_app
 COPY --from=frontend-builder /frontend/dist /app/frontend/dist
@@ -27,6 +31,6 @@ COPY knowledge_base /app/knowledge_base
 EXPOSE 3000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \
-  CMD wget -qO- http://127.0.0.1:3000/ >/dev/null || exit 1
+  CMD sh -c 'wget -qO- "http://127.0.0.1:${PORT:-3000}/health" >/dev/null || exit 1'
 
 CMD ["/app/capsule_app"]

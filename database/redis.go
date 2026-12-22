@@ -24,17 +24,19 @@ type memSessionEntry struct {
 
 // RedisSessionStore gestiona las sesiones de usuario en Redis con respaldo automático en memoria.
 type RedisSessionStore struct {
-	client      *redis.Client
-	useRedis    bool
-	mu          sync.RWMutex
-	memSessions map[string]memSessionEntry
+	client        *redis.Client
+	useRedis      bool
+	mu            sync.RWMutex
+	memSessions   map[string]memSessionEntry
+	revokedTokens map[string]time.Time
 }
 
 // NewMemorySessionStore crea un almacén de sesiones en memoria (útil para pruebas unitarias o fallback).
 func NewMemorySessionStore() *RedisSessionStore {
 	return &RedisSessionStore{
-		useRedis:    false,
-		memSessions: make(map[string]memSessionEntry),
+		useRedis:      false,
+		memSessions:   make(map[string]memSessionEntry),
+		revokedTokens: make(map[string]time.Time),
 	}
 }
 
@@ -66,9 +68,10 @@ func InitRedis(addr string) *RedisSessionStore {
 
 	log.Printf("[Redis] Conectado exitosamente en %s para gestión de sesiones.", addr)
 	return &RedisSessionStore{
-		client:      client,
-		useRedis:    true,
-		memSessions: make(map[string]memSessionEntry),
+		client:        client,
+		useRedis:      true,
+		memSessions:   make(map[string]memSessionEntry),
+		revokedTokens: make(map[string]time.Time),
 	}
 }
 
@@ -96,6 +99,9 @@ func (s *RedisSessionStore) StoreSession(ctx context.Context, token string, user
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.revokedTokens != nil {
+		delete(s.revokedTokens, token)
+	}
 	s.memSessions[token] = memSessionEntry{
 		User:      *user,
 		ExpiresAt: time.Now().Add(ttl),
@@ -152,8 +158,32 @@ func (s *RedisSessionStore) DeleteSession(ctx context.Context, token string) err
 
 	s.mu.Lock()
 	delete(s.memSessions, token)
+	if s.revokedTokens == nil {
+		s.revokedTokens = make(map[string]time.Time)
+	}
+	s.revokedTokens[token] = time.Now().Add(7 * 24 * time.Hour)
 	s.mu.Unlock()
 	return nil
+}
+
+// IsRevoked indica si un token fue cerrado explícitamente mediante Logout en modo sin Redis.
+func (s *RedisSessionStore) IsRevoked(token string) bool {
+	if strings.TrimSpace(token) == "" {
+		return false
+	}
+	s.mu.RLock()
+	exp, ok := s.revokedTokens[token]
+	s.mu.RUnlock()
+	if !ok {
+		return false
+	}
+	if time.Now().After(exp) {
+		s.mu.Lock()
+		delete(s.revokedTokens, token)
+		s.mu.Unlock()
+		return false
+	}
+	return true
 }
 
 // Close cierra la conexión con Redis si está activa.

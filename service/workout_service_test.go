@@ -482,3 +482,60 @@ func TestWorkoutService_AskCoachWithRAG_RemembersRecentPainInterruption(t *testi
 		t.Errorf("Prompt de AskCoachWithRAG no incluyó alerta de sesión reciente con dolor:\n%s", capturedPrompt)
 	}
 }
+
+func TestWorkoutService_ExternalLlamaAPIKeyHeader(t *testing.T) {
+	var capturedAuth string
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		capturedAuth = r.Header.Get("Authorization")
+		resp := openAIChatResponse{
+			Choices: []struct {
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			}{
+				{
+					Message: struct {
+						Content string `json:"content"`
+					}{
+						Content: "¡Excelente entrenamiento con API externa!",
+					},
+				},
+			},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))
+	defer mockServer.Close()
+
+	svc, _, _, cleanup := setupTestService(t, mockServer.URL)
+	defer cleanup()
+
+	// 1. Con LLAMA_API_KEY configurada debe enviar Authorization: Bearer <key>
+	t.Setenv("LLAMA_API_KEY", "gsk_test_secret_123")
+	_, err := svc.RegisterWorkout(models.CreateWorkoutRequest{
+		ExerciseID: 1,
+		Sets:       3,
+		Reps:       10,
+	})
+	if err != nil {
+		t.Fatalf("RegisterWorkout con LLAMA_API_KEY falló: %v", err)
+	}
+	if capturedAuth != "Bearer gsk_test_secret_123" {
+		t.Errorf("Header Authorization esperado 'Bearer gsk_test_secret_123', obtenido %q", capturedAuth)
+	}
+
+	// 2. Sin LLAMA_API_KEY no debe enviar header Authorization
+	capturedAuth = "stale"
+	t.Setenv("LLAMA_API_KEY", "")
+	_, err = svc.RegisterWorkout(models.CreateWorkoutRequest{
+		ExerciseID: 1,
+		Sets:       3,
+		Reps:       12,
+	})
+	if err != nil {
+		t.Fatalf("RegisterWorkout sin LLAMA_API_KEY falló: %v", err)
+	}
+	if capturedAuth != "" {
+		t.Errorf("No se esperaba header Authorization sin LLAMA_API_KEY, obtenido %q", capturedAuth)
+	}
+}

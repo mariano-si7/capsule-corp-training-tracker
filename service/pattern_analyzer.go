@@ -6,6 +6,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strings"
@@ -384,10 +385,46 @@ func getLlamaModelAlias() string {
 	return defaultLlamaModelAlias
 }
 
+func getLlamaAPIKey() string {
+	return strings.TrimSpace(os.Getenv("LLAMA_API_KEY"))
+}
+
+// applyLlamaAuthHeader añade Authorization: Bearer cuando LLAMA_API_KEY está configurada
+// (por ejemplo para APIs externas compatibles con OpenAI como Groq o Gemini).
+func applyLlamaAuthHeader(req *http.Request) {
+	if req == nil {
+		return
+	}
+	if apiKey := getLlamaAPIKey(); apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+}
+
+func isLocalEndpoint(endpoint string) bool {
+	trimmed := strings.TrimSpace(endpoint)
+	if trimmed == "" {
+		return true
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return true
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "" || host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "host.docker.internal"
+}
+
 func newLlamaHTTPClient() *http.Client {
+	return newLlamaHTTPClientForEndpoint("")
+}
+
+func newLlamaHTTPClientForEndpoint(endpoint string) *http.Client {
+	dialTimeout := 400 * time.Millisecond
+	if !isLocalEndpoint(endpoint) {
+		dialTimeout = 5 * time.Second
+	}
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{
-			Timeout: 400 * time.Millisecond,
+			Timeout: dialTimeout,
 		}).DialContext,
 	}
 	return &http.Client{

@@ -50,7 +50,7 @@ func NewSessionService(
 		workoutRepo: workoutRepo,
 		retriever:   retriever,
 		aiEndpoint:  aiEndpoint,
-		httpClient:  newLlamaHTTPClient(),
+		httpClient:  newLlamaHTTPClientForEndpoint(aiEndpoint),
 	}
 }
 
@@ -481,6 +481,7 @@ REGLA CRÍTICA ANTI-ALUCINACIÓN:
 		return "", err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	applyLlamaAuthHeader(httpReq)
 
 	resp, err := s.httpClient.Do(httpReq)
 	if err != nil {

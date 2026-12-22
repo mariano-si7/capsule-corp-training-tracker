@@ -83,6 +83,22 @@
 
         <template v-slot:append>
           <div class="pa-3 border-t drawer-footer">
+            <!-- Instalación rápida como PWA en Android -->
+            <v-list-item
+              v-if="canInstallPWA"
+              rounded="lg"
+              density="compact"
+              class="mb-2 pwa-install-item"
+              @click="installPWA"
+            >
+              <template v-slot:prepend>
+                <v-icon size="20" color="accent">mdi-cellphone-arrow-down</v-icon>
+              </template>
+              <v-list-item-title class="font-orbitron text-caption font-weight-bold text-accent">
+                Instalar en Android
+              </v-list-item-title>
+            </v-list-item>
+
             <!-- Utilidad discreta fuera de la vista principal -->
             <v-list-item
               rounded="lg"
@@ -158,7 +174,7 @@
             Goku &amp; Vegeta
           </v-chip>
           <v-chip color="error" variant="flat" size="small" class="font-weight-black font-orbitron elevation-2 mr-2" prepend-icon="mdi-weight-lifter">
-            GRAVEDAD: 100G
+            <span class="d-none d-sm-inline">GRAVEDAD:&nbsp;</span>100G
           </v-chip>
           <v-btn
             icon
@@ -227,6 +243,21 @@
                   <v-card-subtitle class="font-rajdhani text-caption text-grey-lighten-1">
                     Anota tus ejercicios de hoy y recibe la evaluación de tus Coaches
                   </v-card-subtitle>
+                  <template v-slot:append>
+                    <v-btn
+                      v-if="wakeLockSupported"
+                      size="x-small"
+                      :color="wakeLockActive ? 'accent' : 'grey-lighten-1'"
+                      :variant="wakeLockActive ? 'flat' : 'tonal'"
+                      :prepend-icon="wakeLockActive ? 'mdi-cellphone-check' : 'mdi-cellphone-lock'"
+                      class="font-orbitron font-weight-bold wake-lock-btn"
+                      :title="wakeLockActive ? 'Pantalla activa (toca para desactivar)' : 'Mantener pantalla encendida al entrenar'"
+                      @click="toggleWakeLock"
+                    >
+                      <span class="d-none d-sm-inline">{{ wakeLockActive ? 'Pantalla Activa' : 'Mantener Pantalla' }}</span>
+                      <span class="d-inline d-sm-none">{{ wakeLockActive ? 'Activa' : 'Pantalla' }}</span>
+                    </v-btn>
+                  </template>
                 </v-card-item>
 
                 <v-card-text class="pa-4 pa-sm-5">
@@ -368,30 +399,82 @@
 
                           <!-- Series -->
                           <v-col cols="6" sm="3" class="d-flex align-end">
-                            <v-text-field
-                              v-model.number="row.sets"
-                              label="Series"
-                              type="number"
-                              min="1"
-                              variant="outlined"
-                              density="compact"
-                              color="primary"
-                              hide-details
-                            ></v-text-field>
+                            <div class="metric-stepper w-100">
+                              <span class="text-caption font-rajdhani text-grey-lighten-2 d-block mb-1">Series</span>
+                              <div class="d-flex align-center metric-stepper-group">
+                                <v-btn
+                                  icon="mdi-minus"
+                                  size="x-small"
+                                  variant="tonal"
+                                  color="primary"
+                                  class="metric-step-btn"
+                                  aria-label="Restar serie"
+                                  @click="adjustRowMetric(index, 'sets', -1)"
+                                ></v-btn>
+                                <v-text-field
+                                  v-model.number="row.sets"
+                                  type="number"
+                                  inputmode="numeric"
+                                  pattern="[0-9]*"
+                                  min="1"
+                                  placeholder="0"
+                                  variant="outlined"
+                                  density="compact"
+                                  color="primary"
+                                  class="metric-stepper-input"
+                                  hide-details
+                                ></v-text-field>
+                                <v-btn
+                                  icon="mdi-plus"
+                                  size="x-small"
+                                  variant="tonal"
+                                  color="primary"
+                                  class="metric-step-btn"
+                                  aria-label="Sumar serie"
+                                  @click="adjustRowMetric(index, 'sets', 1)"
+                                ></v-btn>
+                              </div>
+                            </div>
                           </v-col>
 
                           <!-- Repeticiones -->
                           <v-col cols="6" sm="3" class="d-flex align-end">
-                            <v-text-field
-                              v-model.number="row.reps"
-                              label="Reps"
-                              type="number"
-                              min="1"
-                              variant="outlined"
-                              density="compact"
-                              color="primary"
-                              hide-details
-                            ></v-text-field>
+                            <div class="metric-stepper w-100">
+                              <span class="text-caption font-rajdhani text-grey-lighten-2 d-block mb-1">Reps</span>
+                              <div class="d-flex align-center metric-stepper-group">
+                                <v-btn
+                                  icon="mdi-minus"
+                                  size="x-small"
+                                  variant="tonal"
+                                  color="primary"
+                                  class="metric-step-btn"
+                                  aria-label="Restar repetición"
+                                  @click="adjustRowMetric(index, 'reps', -1)"
+                                ></v-btn>
+                                <v-text-field
+                                  v-model.number="row.reps"
+                                  type="number"
+                                  inputmode="numeric"
+                                  pattern="[0-9]*"
+                                  min="1"
+                                  placeholder="0"
+                                  variant="outlined"
+                                  density="compact"
+                                  color="primary"
+                                  class="metric-stepper-input"
+                                  hide-details
+                                ></v-text-field>
+                                <v-btn
+                                  icon="mdi-plus"
+                                  size="x-small"
+                                  variant="tonal"
+                                  color="primary"
+                                  class="metric-step-btn"
+                                  aria-label="Sumar repetición"
+                                  @click="adjustRowMetric(index, 'reps', 1)"
+                                ></v-btn>
+                              </div>
+                            </div>
                           </v-col>
                         </v-row>
                       </div>
@@ -1158,7 +1241,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import axios from 'axios'
 import AuthGate from './components/AuthGate.vue'
 import CoachWelcomeDialog from './components/CoachWelcomeDialog.vue'
@@ -1465,6 +1548,14 @@ const removeExerciseRow = (index) => {
   if (exerciseRows.value.length > 1) {
     exerciseRows.value.splice(index, 1)
   }
+}
+
+const adjustRowMetric = (index, field, delta) => {
+  const row = exerciseRows.value[index]
+  if (!row) return
+  const current = Number(row[field])
+  const base = Number.isFinite(current) && current > 0 ? Math.floor(current) : 0
+  row[field] = Math.max(1, base + delta)
 }
 
 const toggleCustomExercise = (index) => {
@@ -1819,8 +1910,101 @@ axios.interceptors.response.use(
   }
 )
 
+// Soporte PWA (instalación directa en Android) y Screen Wake Lock para entrenar en el patio
+const deferredInstallPrompt = ref(null)
+const canInstallPWA = computed(() => Boolean(deferredInstallPrompt.value))
+
+const handleBeforeInstallPrompt = (event) => {
+  event.preventDefault()
+  deferredInstallPrompt.value = event
+}
+
+const handleAppInstalled = () => {
+  deferredInstallPrompt.value = null
+  showSnackbar('¡Capsule Corp instalada en tu dispositivo!', 'success')
+}
+
+const installPWA = async () => {
+  if (!deferredInstallPrompt.value) return
+  try {
+    deferredInstallPrompt.value.prompt()
+    await deferredInstallPrompt.value.userChoice
+  } catch {
+    // Ignorar cancelación del usuario
+  } finally {
+    deferredInstallPrompt.value = null
+    drawer.value = false
+  }
+}
+
+const wakeLockSupported = typeof navigator !== 'undefined' && 'wakeLock' in navigator
+const wakeLockActive = ref(false)
+const wakeLockDesired = ref(false)
+let wakeLockSentinel = null
+
+const acquireWakeLock = async () => {
+  if (!wakeLockSupported) return false
+  try {
+    wakeLockSentinel = await navigator.wakeLock.request('screen')
+    wakeLockActive.value = true
+    wakeLockSentinel.addEventListener('release', () => {
+      wakeLockActive.value = false
+      wakeLockSentinel = null
+    })
+    return true
+  } catch {
+    wakeLockActive.value = false
+    return false
+  }
+}
+
+const releaseWakeLock = async () => {
+  wakeLockDesired.value = false
+  if (wakeLockSentinel) {
+    try {
+      await wakeLockSentinel.release()
+    } catch {
+      // Ignorar si ya fue liberado
+    }
+    wakeLockSentinel = null
+  }
+  wakeLockActive.value = false
+}
+
+const toggleWakeLock = async () => {
+  if (wakeLockActive.value || wakeLockDesired.value) {
+    await releaseWakeLock()
+    showSnackbar('Bloqueo de pantalla restaurado', 'info')
+    return
+  }
+  wakeLockDesired.value = true
+  const acquired = await acquireWakeLock()
+  if (acquired) {
+    showSnackbar('Pantalla activa mientras entrenas', 'success')
+  } else {
+    wakeLockDesired.value = false
+    showSnackbar('Tu navegador no permitió mantener la pantalla encendida', 'warning')
+  }
+}
+
+const handleVisibilityChange = () => {
+  if (document.visibilityState === 'visible' && wakeLockDesired.value && !wakeLockSentinel) {
+    acquireWakeLock()
+  }
+}
+
 onMounted(async () => {
+  window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
+  window.addEventListener('appinstalled', handleAppInstalled)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
   await restoreSession()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
+  window.removeEventListener('appinstalled', handleAppInstalled)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  releaseWakeLock()
 })
 </script>
 
@@ -2270,5 +2454,45 @@ input.v-field__input,
 
 .capsule-snackbar .v-snackbar__wrapper {
   border: 1px solid rgba(255, 255, 255, 0.2);
+}
+
+.capsule-app {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.metric-stepper-group {
+  gap: 4px;
+}
+
+.metric-step-btn {
+  width: 34px !important;
+  min-width: 34px !important;
+  height: 40px !important;
+  border-radius: 6px !important;
+  touch-action: manipulation;
+}
+
+.metric-stepper-input :deep(input) {
+  text-align: center;
+  font-size: 16px !important;
+  font-weight: 700;
+  padding-left: 4px !important;
+  padding-right: 4px !important;
+  -moz-appearance: textfield;
+}
+
+.metric-stepper-input :deep(input::-webkit-outer-spin-button),
+.metric-stepper-input :deep(input::-webkit-inner-spin-button) {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.wake-lock-btn {
+  touch-action: manipulation;
+}
+
+.pwa-install-item {
+  border: 1px dashed rgba(0, 230, 118, 0.45);
+  background: rgba(0, 230, 118, 0.08);
 }
 </style>

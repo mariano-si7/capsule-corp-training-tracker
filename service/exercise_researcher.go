@@ -217,6 +217,7 @@ Responde ÚNICAMENTE con una de estas categorías exactas (sin explicaciones adi
 		return ""
 	}
 	req.Header.Set("Content-Type", "application/json")
+	applyLlamaAuthHeader(req)
 
 	resp, err := e.httpClient.Do(req)
 	if err != nil || resp.StatusCode != http.StatusOK {

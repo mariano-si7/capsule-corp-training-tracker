@@ -5,6 +5,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -31,9 +32,11 @@ func main() {
 	log.Println("[Capsule Corp] Iniciando sistema de entrenamiento y motor RAG...")
 
 	// 1. Inicialización de la Base de Datos (Firebird 5 en Docker con fallback automático a SQLite)
+	dbDriver := strings.ToLower(getEnvOrDefault("DB_DRIVER", "auto"))
+	sqlitePath := getEnvOrDefault("SQLITE_PATH", "capsule_tracker.db")
 	dbDSN := getEnvOrDefault("FIREBIRD_DSN", "sysdba:MasterKey@127.0.0.1:3050/capsule_db?charset=UTF8")
-	shouldTryFirebird := true
-	if strings.Contains(dbDSN, "127.0.0.1:3050") || strings.Contains(dbDSN, "localhost:3050") {
+	shouldTryFirebird := dbDriver != "sqlite"
+	if shouldTryFirebird && (strings.Contains(dbDSN, "127.0.0.1:3050") || strings.Contains(dbDSN, "localhost:3050")) {
 		conn, err := net.DialTimeout("tcp", "127.0.0.1:3050", 300*time.Millisecond)
 		if err != nil {
 			shouldTryFirebird = false
@@ -47,14 +50,19 @@ func main() {
 		var err error
 		db, err = database.InitDB(dbDSN)
 		if err != nil {
-			log.Printf("[Database Advertencia] Firebird 5 no disponible en %s (%v). Recurriendo a SQLite local (capsule_tracker.db)...", dbDSN, err)
+			log.Printf("[Database Advertencia] Firebird 5 no disponible en %s (%v). Recurriendo a SQLite local (%s)...", dbDSN, err, sqlitePath)
 			db = nil
 		}
 	}
 
 	if db == nil {
+		if dir := filepath.Dir(sqlitePath); dir != "" && dir != "." {
+			if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+				log.Printf("[Database Advertencia] No se pudo crear directorio %s: %v", dir, mkErr)
+			}
+		}
 		var err error
-		db, err = database.InitDB("capsule_tracker.db")
+		db, err = database.InitDB(sqlitePath)
 		if err != nil {
 			log.Fatalf("Error crítico al inicializar la base de datos: %v", err)
 		}
@@ -147,10 +155,27 @@ func main() {
 	protected.Get("/sessions/history", sessionHandler.GetSessionHistory)
 	protected.Get("/sessions/today", sessionHandler.GetTodaySession)
 
-	// 7. Servir Frontend estático compilado en Vue 3 + Vuetify 3
+	// Endpoint ligero de salud para monitoreo y despliegues cloud (Fly.io / Railway / Render / Docker)
+	app.Get("/health", func(c fiber.Ctx) error {
+		return c.JSON(fiber.Map{
+			"status":       "ok",
+			"db_driver":    database.DriverName,
+			"redis_active": redisStore.IsRedisActive(),
+		})
+	})
+
+	// 7. Servir Frontend estático compilado en Vue 3 + Vuetify 3 (con cabeceras sin caché para metadatos PWA)
+	app.Use(func(c fiber.Ctx) error {
+		p := c.Path()
+		if p == "/sw.js" || p == "/manifest.webmanifest" {
+			c.Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		}
+		return c.Next()
+	})
 	app.Use("/", static.New("./frontend/dist"))
 
-	// 8. Arrancar el servidor en el puerto 3000
-	log.Println("[Capsule Corp] Servidor HTTP listo en http://127.0.0.1:3000")
-	log.Fatal(app.Listen(":3000"))
+	// 8. Arrancar el servidor en el puerto configurado (PORT o 3000 por defecto)
+	port := getEnvOrDefault("PORT", "3000")
+	log.Printf("[Capsule Corp] Servidor HTTP listo en http://0.0.0.0:%s", port)
+	log.Fatal(app.Listen(":" + port))
 }

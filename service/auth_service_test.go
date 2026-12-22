@@ -102,3 +102,44 @@ func TestAuthService_RegisterLoginAndWelcome(t *testing.T) {
 		t.Errorf("Se esperaba error al verificar un token ya revocado tras Logout")
 	}
 }
+
+func TestAuthService_FallbackSurvivesRestartAndRevokesLogout(t *testing.T) {
+	t.Setenv("CAPSULE_AUTH_SECRET", "test-cloud-restart-secret")
+
+	tempDB := filepath.Join(t.TempDir(), "test_auth_restart.db")
+	db, err := database.InitDB(tempDB)
+	if err != nil {
+		t.Fatalf("Error al inicializar BD de prueba: %v", err)
+	}
+	defer db.Close()
+
+	userRepo := repository.NewUserRepository(db)
+	authSvcBeforeRestart := NewAuthService(userRepo)
+
+	regResp, err := authSvcBeforeRestart.Register(models.RegisterRequest{
+		Username:    "trunks_future",
+		DisplayName: "Trunks",
+		Password:    "capsulecorp99",
+	})
+	if err != nil {
+		t.Fatalf("Fallo al registrar usuario: %v", err)
+	}
+
+	// Simular reinicio de contenedor sin Redis (nuevo AuthService con almacén en memoria vacío)
+	authSvcAfterRestart := NewAuthService(userRepo)
+	verified, err := authSvcAfterRestart.VerifyToken("Bearer " + regResp.Token)
+	if err != nil {
+		t.Fatalf("El token HMAC válido debería sobrevivir a un reinicio en modo sin Redis: %v", err)
+	}
+	if verified.Username != "trunks_future" {
+		t.Errorf("Usuario esperado 'trunks_future', obtenido '%s'", verified.Username)
+	}
+
+	// Tras Logout explícito en el servicio reiniciado, el token debe quedar revocado
+	if err := authSvcAfterRestart.Logout("Bearer " + regResp.Token); err != nil {
+		t.Fatalf("Logout falló: %v", err)
+	}
+	if _, err := authSvcAfterRestart.VerifyToken("Bearer " + regResp.Token); err == nil {
+		t.Errorf("Se esperaba error al verificar el token tras Logout en modo fallback")
+	}
+}

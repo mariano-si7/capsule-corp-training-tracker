@@ -197,11 +197,15 @@ func (s *AuthService) VerifyToken(token string) (*models.User, error) {
 	}
 
 	if s.sessionStore != nil {
-		sessionUser, err := s.sessionStore.GetSession(context.Background(), token)
-		if err != nil {
-			return nil, fmt.Errorf("error al validar sesión en Redis: %w", err)
-		}
-		if sessionUser == nil {
+		if s.sessionStore.IsRedisActive() {
+			sessionUser, err := s.sessionStore.GetSession(context.Background(), token)
+			if err != nil {
+				return nil, fmt.Errorf("error al validar sesión en Redis: %w", err)
+			}
+			if sessionUser == nil {
+				return nil, &AuthError{Message: "Sesión expirada o cerrada. Inicia sesión nuevamente."}
+			}
+		} else if s.sessionStore.IsRevoked(token) {
 			return nil, &AuthError{Message: "Sesión expirada o cerrada. Inicia sesión nuevamente."}
 		}
 	}

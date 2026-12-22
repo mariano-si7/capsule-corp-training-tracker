@@ -38,7 +38,7 @@ func NewWorkoutService(repo *repository.WorkoutRepository, retriever *rag.Retrie
 		repo:       repo,
 		retriever:  retriever,
 		aiEndpoint: aiEndpoint,
-		httpClient: newLlamaHTTPClient(),
+		httpClient: newLlamaHTTPClientForEndpoint(aiEndpoint),
 	}
 }
 
@@ -678,6 +678,7 @@ REGLA CRÍTICA ANTI-ALUCINACIÓN:
 		req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, s.aiEndpoint, bytes.NewBuffer(bodyBytes))
 		if reqErr == nil {
 			req.Header.Set("Content-Type", "application/json")
+			applyLlamaAuthHeader(req)
 			resp, doErr := s.httpClient.Do(req)
 			if doErr == nil {
 				defer resp.Body.Close()
@@ -778,6 +779,7 @@ func (s *WorkoutService) callLlamaCpp(
 		return "", fmt.Errorf("error al crear request HTTP con contexto: %w", err)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	applyLlamaAuthHeader(httpReq)
 
 	httpResp, err := s.httpClient.Do(httpReq)
 	if err != nil {
