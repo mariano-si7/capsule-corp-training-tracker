@@ -165,9 +165,18 @@ func main() {
 	})
 
 	// 7. Servir Frontend estático compilado en Vue 3 + Vuetify 3 (con cabeceras sin caché para metadatos PWA)
+	app.Get("/manifest.webmanifest", func(c fiber.Ctx) error {
+		data, err := os.ReadFile("./frontend/dist/manifest.webmanifest")
+		if err != nil {
+			return fiber.ErrNotFound
+		}
+		c.Set(fiber.HeaderContentType, "application/manifest+json; charset=utf-8")
+		c.Set(fiber.HeaderCacheControl, "no-cache, no-store, must-revalidate")
+		return c.Send(data)
+	})
 	app.Use(func(c fiber.Ctx) error {
 		p := c.Path()
-		if p == "/sw.js" || p == "/manifest.webmanifest" {
+		if p == "/sw.js" {
 			c.Set("Cache-Control", "no-cache, no-store, must-revalidate")
 		}
 		return c.Next()

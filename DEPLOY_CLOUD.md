@@ -4,6 +4,8 @@ Esta guía te permite publicar **Capsule Corp Training Tracker** en **Railway** 
 
 > Railway te da un **trial de 30 días** con $5 de crédito y límites mayores (los servicios no duermen). Al terminar el trial, cambia manualmente al plan **Free** (no Hobby) para seguir gratis y sin tarjeta.
 
+**URL actual del despliegue:** `https://capsule-corp-training-production.up.railway.app`
+
 ---
 
 ## Qué incluye el Plan Free de Railway
@@ -36,7 +38,7 @@ No necesitas Firebird, Redis, Qdrant ni el embedder en Railway: la app tiene *fa
 
 ## Despliegue paso a paso en Railway
 
-Railway detecta automáticamente el `Dockerfile` de la raíz: compila el frontend Vue, compila el binario Go y sirve API + frontend en el mismo servicio.
+Railway usa **Railpack** por defecto, así que configura explícitamente el builder **Dockerfile** para que compile el frontend Vue, compile el binario Go y sirva API + frontend en el mismo servicio.
 
 1. Sube tus cambios a GitHub (rama `main`):
    ```powershell
@@ -45,6 +47,7 @@ Railway detecta automáticamente el `Dockerfile` de la raíz: compila el fronten
 2. Entra a [railway.app](https://railway.app) con tu cuenta de GitHub y crea un proyecto:
    - **New Project** → **Deploy from GitHub repo** → selecciona `capsule-corp-training-tracker`.
    - Si el repo es privado, autoriza a Railway para acceder a él.
+   - En **Settings → Build → Builder**, selecciona **Dockerfile** (`/Dockerfile`).
 3. Crea el **volumen persistente**:
    - En el servicio, abre el menú contextual (o **Settings → Volumes**) → **Add Volume**.
    - Mount path: `/data`
@@ -122,3 +125,4 @@ LLAMA_API_KEY=TU_API_KEY_DE_GEMINI
 - **Deploy falla por healthcheck:** revisa los logs del deploy y confirma que el volumen está montado en `/data` y que `SQLITE_PATH=/data/capsule_tracker.db`.
 - **No hay cargos inesperados:** sin tarjeta en Railway, al agotar el crédito el servicio simplemente se pausa.
 - **Dominio propio:** el plan Free de servicios contenedor incluye el subdominio `*.up.railway.app`; los dominios personalizados no están incluidos en Free.
+- **El deploy sigue usando Railpack aunque ya elegiste Dockerfile:** `railway redeploy` puede reutilizar el build anterior. Ejecuta `railway up --detach -y` (o **Deploy** desde el dashboard) para forzar un build nuevo; verifica con `railway deployment list --json` que el deployment muestre `builder=DOCKERFILE`.
