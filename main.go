@@ -155,7 +155,7 @@ func main() {
 	protected.Get("/sessions/history", sessionHandler.GetSessionHistory)
 	protected.Get("/sessions/today", sessionHandler.GetTodaySession)
 
-	// Endpoint ligero de salud para monitoreo y despliegues cloud (Fly.io / Railway / Render / Docker)
+	// Endpoint ligero de salud para monitoreo y despliegues cloud (Railway / Docker)
 	app.Get("/health", func(c fiber.Ctx) error {
 		return c.JSON(fiber.Map{
 			"status":       "ok",
