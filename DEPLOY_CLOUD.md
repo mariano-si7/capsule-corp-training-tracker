@@ -2,7 +2,7 @@
 
 Esta guía te permite publicar **Capsule Corp Training Tracker** en **Railway** de forma gratuita y sin tarjeta, para usarlo desde tu teléfono Android (instalado como app en pantalla completa) sin dejar tu laptop encendida, sincronizando automáticamente tus entrenamientos entre el celular y la laptop.
 
-> Railway te da un **trial de 30 días** con $5 de crédito y límites mayores (los servicios no duermen). Al terminar el trial, cambia manualmente al plan **Free** (no Hobby) para seguir gratis y sin tarjeta.
+> **Estado actual:** este proyecto ya está en el plan **Free** de Railway ($0/mes, sin tarjeta ni pago por uso). No hay que esperar al final del trial ni cambiar nada después: la app usa **App Sleeping** (duerme sin tráfico y despierta con la siguiente visita). Si el crédito mensual gratuito se agota, Railway pausa el servicio hasta el siguiente ciclo; sin método de pago registrado no puede cobrar nada.
 
 **URL actual del despliegue:** `https://capsule-corp-training-production.up.railway.app`
 
@@ -72,7 +72,7 @@ Railway usa **Railpack** por defecto, así que configura explícitamente el buil
 7. Lanza/espera el deploy (Railway lo inicia al crear el servicio; si ya existía, haz **Deploy** o push a `main`).
 8. Verifica la salud en `https://<tu-app>.up.railway.app/health` (debe responder `"status":"ok"`).
 
-> **Importante:** al cumplirse los 30 días del trial, entra a **Plans/Billing** y selecciona el plan **Free**. No actives Hobby ni agregues tarjeta.
+> **Nota:** el proyecto ya está en **Free**; no actives Hobby ni agregues tarjeta. La opción "Downgrade to Free" no aparece mientras el trial está activo.
 
 ### (Opcional) Subir tu `capsule_tracker.db` existente al volumen
 
