@@ -10,6 +10,12 @@
 
 Full-stack calisthenics training & progressive-overload tracker built with **Go (Fiber v3)**, **Vue 3 + Vuetify 3**, **Firebird 5** (with automatic **SQLite** fallback), **Redis 7**, and a **2-stage local RAG pipeline** powered by **Qdrant**, **Python FastAPI + FastEmbed (Bi-Encoder + Cross-Encoder)**, and **llama.cpp**.
 
+## Live Demo
+
+**https://capsule-corp-training-production.up.railway.app**
+
+Deployed as a PWA on **Railway Free** ($0/month, no credit card): Docker multi-stage build (Vue frontend + Go binary), SQLite persisted on a mounted volume at `/data`, HTTPS domain, and App Sleeping enabled (the service sleeps when idle and wakes on the next request, so the first load may take a few seconds). See [DEPLOY_CLOUD.md](DEPLOY_CLOUD.md) for the full deployment guide.
+
 ---
 
 ## System Architecture
